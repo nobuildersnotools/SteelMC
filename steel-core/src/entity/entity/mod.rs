@@ -1619,6 +1619,11 @@ pub trait Entity: EntityEventSource + ErasedType + Send + Sync + 'static {
         try_as_dyn::<Self, dyn Projectile>(self)
     }
 
+    /// Returns this entity as an arrow when it has `AbstractArrow` behavior.
+    fn as_arrow_projectile(&self) -> Option<&dyn ArrowProjectile> {
+        try_as_dyn::<Self, dyn ArrowProjectile>(self)
+    }
+
     /// Returns this entity's container-user capability.
     fn as_container_user(&self) -> Option<&dyn super::ContainerUser> {
         try_as_dyn::<Self, dyn super::ContainerUser>(self)

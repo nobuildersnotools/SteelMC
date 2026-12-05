@@ -259,6 +259,24 @@ impl ItemStack {
         self.hurt_and_break_with_random(amount, has_infinite_materials, &mut random)
     }
 
+    /// Damages the item but leaves at least one point of durability, so it never
+    /// breaks.
+    pub fn hurt_without_breaking(&mut self, amount: i32, has_infinite_materials: bool) {
+        if !self.is_damageable_item() || has_infinite_materials {
+            return;
+        }
+        let mut random = Xoroshiro::from_seed_unmixed(rand::rng().random());
+        let effective_amount = self.process_durability_change(amount, &mut random);
+        if effective_amount == 0 {
+            return;
+        }
+
+        // TODO: Trigger ITEM_DURABILITY_CHANGED advancement criteria
+        self.set_damage_value(
+            (self.get_damage_value() + effective_amount).min(self.get_max_damage() - 1),
+        );
+    }
+
     /// Damages the item using the supplied random source for data-driven
     /// `minecraft:item_damage` enchantment effects.
     ///

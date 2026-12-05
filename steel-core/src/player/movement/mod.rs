@@ -98,6 +98,7 @@ struct PlayerFloatingValidation {
     may_fly: bool,
     has_levitation: bool,
     is_fall_flying: bool,
+    is_auto_spin_attack: bool,
 }
 
 impl PlayerFloatingValidation {
@@ -109,6 +110,7 @@ impl PlayerFloatingValidation {
             && !self.may_fly
             && !self.has_levitation
             && !self.is_fall_flying
+            && !self.is_auto_spin_attack
     }
 }
 
@@ -690,7 +692,6 @@ impl Player {
         is_spectator: bool,
         is_fall_flying: bool,
     ) {
-        // TODO: Add auto-spin exemption when riptide/spin attack state exists.
         let can_violate_floating = PlayerFloatingValidation {
             y_dist,
             player_stands_on_something,
@@ -699,6 +700,7 @@ impl Player {
             may_fly: self.abilities.lock().may_fly,
             has_levitation: self.has_mob_effect(vanilla_mob_effects::LEVITATION),
             is_fall_flying,
+            is_auto_spin_attack: self.is_auto_spin_attack(),
         }
         .can_violate();
 
@@ -1207,6 +1209,7 @@ mod tests {
             may_fly: false,
             has_levitation: false,
             is_fall_flying: false,
+            is_auto_spin_attack: false,
         };
 
         assert!(validation.can_violate());

@@ -51,6 +51,7 @@ use super::{
     BUBBLE_COLUMN_INSIDE_UP_ACCELERATION,
 };
 
+pub use arrow::ArrowProjectile;
 pub(crate) use arrow::{ARROW_GRAVITY, AbstractArrow, ArrowBase, ArrowPickup};
 pub use fireball::Fireball;
 pub use hurting::{AbstractHurtingProjectile, HurtingProjectileBase, INITIAL_ACCELERATION_POWER};
@@ -1056,7 +1057,7 @@ pub fn get_hit_result_on_view_vector(
 
 /// Returns the nearest entity whose inflated box the segment `from -> to`
 /// enters.
-fn get_entity_hit_result(
+pub(crate) fn get_entity_hit_result(
     world: &World,
     from: DVec3,
     to: DVec3,

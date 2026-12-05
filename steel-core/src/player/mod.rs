@@ -339,6 +339,7 @@ impl PlayerResidenceState {
 impl Player {
     const USING_ITEM_FLAG: i8 = 1;
     const OFF_HAND_ACTIVE_ITEM_FLAG: i8 = 1 << 1;
+    const SPIN_ATTACK_FLAG: i8 = 1 << 2;
 
     /// Returns the chunk sender owned by this player's connection session.
     pub(crate) fn chunk_sender(&self) -> &SyncMutex<ChunkSender> {
@@ -383,6 +384,15 @@ impl Player {
                 .living_entity_flags
                 .set(flags);
         }
+    }
+
+    /// Starts a riptide spin attack lasting `ticks` that deals `damage` with
+    /// `item_stack` to the first living entity it touches.
+    pub fn start_auto_spin_attack(&self, ticks: i32, damage: f32, item_stack: ItemStack) {
+        self.living_base
+            .start_auto_spin_attack(ticks, damage, item_stack);
+        // TODO: remove shoulder entities once parrots can ride shoulders.
+        self.set_auto_spin_attack_flag(true);
     }
 
     /// Releases the currently used item and invokes its release hook.
@@ -1968,6 +1978,27 @@ impl LivingEntity for Player {
 
     fn is_using_item(&self) -> bool {
         self.living_base.is_using_item()
+    }
+
+    fn set_auto_spin_attack_flag(&self, active: bool) {
+        let mut entity_data = self.entity_data.lock();
+        let flags = *entity_data.living_entity().living_entity_flags.get();
+        entity_data
+            .living_entity_mut()
+            .living_entity_flags
+            .set(if active {
+                flags | Self::SPIN_ATTACK_FLAG
+            } else {
+                flags & !Self::SPIN_ATTACK_FLAG
+            });
+    }
+
+    fn do_auto_attack_on_touch(&self, target: &SharedEntity) {
+        // `attack` needs the owning `Arc`, which the world's player index holds.
+        let Some(player) = self.get_world().players.get_by_entity_id(self.id()) else {
+            return;
+        };
+        let _ = player.attack(target);
     }
 
     fn stop_using_item(&self) {

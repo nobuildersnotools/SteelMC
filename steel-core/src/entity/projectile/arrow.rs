@@ -311,6 +311,19 @@ impl ArrowBase {
     }
 }
 
+/// Object-safe view of an [`AbstractArrow`] for callers that only hold the
+/// spawned entity, such as weapons adjusting the arrow they created.
+pub trait ArrowProjectile {
+    /// Sets the sound played when this arrow next hits an entity or block.
+    fn set_sound_event(&self, sound_event: SoundEventRef);
+}
+
+impl<T: AbstractArrow> ArrowProjectile for T {
+    fn set_sound_event(&self, sound_event: SoundEventRef) {
+        self.arrow_base().set_sound_event(sound_event);
+    }
+}
+
 /// Behavior layered on top of [`Projectile`].
 ///
 /// Rust traits cannot call `super`, so each overridable hook delegates to a shared

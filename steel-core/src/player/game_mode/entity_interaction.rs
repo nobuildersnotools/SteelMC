@@ -93,6 +93,17 @@ impl Player {
         stack.copy_with_count(stack.count())
     }
 
+    /// Returns the spin-attack item while spinning, otherwise the main-hand item
+    /// (vanilla `Player.getWeaponItem`).
+    fn spin_or_weapon_item(&self) -> ItemStack {
+        if self.is_auto_spin_attack()
+            && let Some(item) = self.living_base().auto_spin_attack().item_stack()
+        {
+            return item.clone();
+        }
+        self.weapon_item()
+    }
+
     fn damage_source_for_attack_type(
         self: &Arc<Self>,
         damage_type: &'static DamageType,
@@ -501,14 +512,19 @@ impl Player {
             return false;
         }
 
-        let attacking_item = self.weapon_item();
-        let (attack_damage, attack_speed, attack_knockback) = {
+        let attacking_item = self.spin_or_weapon_item();
+        let (attribute_damage, attack_speed, attack_knockback) = {
             let attributes = self.attributes().lock();
             (
                 attributes.required_value(vanilla_attributes::ATTACK_DAMAGE) as f32,
                 attributes.required_value(vanilla_attributes::ATTACK_SPEED),
                 attributes.required_value(vanilla_attributes::ATTACK_KNOCKBACK),
             )
+        };
+        let attack_damage = if self.is_auto_spin_attack() {
+            self.living_base().auto_spin_attack().damage()
+        } else {
+            attribute_damage
         };
         let attack_strength_delay = Self::attack_strength_delay_from_speed(attack_speed);
         let attack_strength_scale =

@@ -8,8 +8,9 @@ use steel_utils::TICKS_PER_SECOND;
 
 use steel_registry::enchantment_effect::{
     DamageSourcePredicate, EnchantmentEffectComponent, EnchantmentEffectRequirements,
-    EnchantmentEntityEffect, EnchantmentEntityTarget, EnchantmentTarget, EntityPredicate,
-    EntityTypePredicate, EntityTypeSpecificPredicate, EntityVehiclePredicate, MobEffectSelection,
+    EnchantmentEffects, EnchantmentEntityEffect, EnchantmentEntityTarget, EnchantmentTarget,
+    EntityPredicate, EntityTypePredicate, EntityTypeSpecificPredicate, EntityVehiclePredicate,
+    MobEffectSelection,
 };
 use steel_registry::entity_type::EntityTypeRef;
 use steel_registry::item_stack::ItemStack;
@@ -240,6 +241,19 @@ pub(crate) fn do_post_attack_effects_with_item_source(
     source: Option<ItemStack>,
     context: &EnchantmentPostAttackContext<'_>,
 ) {
+    do_post_attack_effects_with_item_source_on_break(world, victim, source, context, None);
+}
+
+/// Like [`do_post_attack_effects_with_item_source`], but when the damage has no
+/// living attacker the source item's effects still run, and
+/// `attackerless_on_break` is called if they break it.
+pub(crate) fn do_post_attack_effects_with_item_source_on_break(
+    world: &World,
+    victim: &(impl Entity + ?Sized),
+    source: Option<ItemStack>,
+    context: &EnchantmentPostAttackContext<'_>,
+    attackerless_on_break: Option<&dyn Fn()>,
+) {
     if let Some(living_victim) = victim.as_living_entity() {
         for slot in EquipmentSlot::ALL {
             let mut item = EnchantedItemInUse::Equipped {
@@ -267,6 +281,17 @@ pub(crate) fn do_post_attack_effects_with_item_source(
         .attacker
         .and_then(|entity| entity.as_living_entity())
     else {
+        if let Some(on_break) = attackerless_on_break
+            && apply_post_attack_effects(
+                world,
+                &mut EnchantedItemInUse::Stack(&mut source),
+                None,
+                EnchantmentTarget::Attacker,
+                context,
+            )
+        {
+            on_break();
+        }
         return;
     };
 
@@ -328,6 +353,94 @@ pub(crate) fn get_piercing_count(weapon: &ItemStack, ammo: &ItemStack) -> i32 {
         |requirements, _| requirements.matches_item_context(ammo.item) == Some(true),
     );
     (value as i32).max(0)
+}
+
+pub(crate) fn modify_crossbow_charging_time(crossbow: &ItemStack, time: f32) -> f32 {
+    process_unfiltered_value(
+        crossbow,
+        EnchantmentEffectComponent::CrossbowChargeTime,
+        time,
+    )
+    .max(0.0)
+}
+
+pub(crate) fn get_trident_spin_attack_strength(trident: &ItemStack) -> f32 {
+    process_unfiltered_value(
+        trident,
+        EnchantmentEffectComponent::TridentSpinAttackStrength,
+        0.0,
+    )
+}
+
+pub(crate) fn get_trident_return_to_owner_acceleration(
+    weapon: &ItemStack,
+    trident: &dyn Entity,
+) -> i32 {
+    let value = process_value_effects(
+        weapon,
+        EnchantmentEffectComponent::TridentReturnAcceleration,
+        0.0,
+        |requirements, level| entity_requirements_match(Some(requirements), trident, level),
+    );
+    (value as i32).max(0)
+}
+
+/// Returns the entry of a level-indexed list effect from the item's
+/// highest-level enchantment that defines it, clamped to the list's last entry.
+pub(crate) fn pick_highest_level<T>(
+    item: &ItemStack,
+    effect_list: impl Fn(&EnchantmentEffects) -> &'static [T],
+) -> Option<&'static T> {
+    let enchantments = item.get_enchantments()?;
+    let mut highest: Option<(&'static [T], i32)> = None;
+    for (key, level) in enchantments.iter() {
+        if *level == 0 {
+            continue;
+        }
+        let level = *level as i32;
+        if highest.is_some_and(|(_, highest_level)| highest_level >= level) {
+            continue;
+        }
+        let Some(enchantment) = REGISTRY.enchantments.by_key(key) else {
+            continue;
+        };
+        let list = effect_list(&enchantment.effects);
+        if !list.is_empty() {
+            highest = Some((list, level));
+        }
+    }
+    let (list, level) = highest?;
+    list.get(usize::try_from(level).ok()?.min(list.len()) - 1)
+}
+
+/// Applies each enchantment's single unconditional value effect for
+/// `component` (vanilla `Enchantment.modifyUnfilteredValue`).
+fn process_unfiltered_value(
+    item: &ItemStack,
+    component: EnchantmentEffectComponent,
+    input: f32,
+) -> f32 {
+    let Some(enchantments) = item.get_enchantments() else {
+        return input;
+    };
+
+    let mut value = input;
+    for (key, level) in enchantments.iter() {
+        if *level == 0 {
+            continue;
+        }
+        let Some(enchantment) = REGISTRY.enchantments.by_key(key) else {
+            continue;
+        };
+        let Some(effect) = enchantment.effects.single_value_effect(component) else {
+            continue;
+        };
+        if let Some(updated) = effect.process_without_random(*level as i32, value) {
+            value = updated;
+        }
+    }
+
+    value
 }
 
 /// Applies a weapon's value effects for `component` in enchantment iteration

@@ -28,6 +28,8 @@ use crate::entity::pushing::EntityPush;
 const BED_SLEEP_POSITION_OFFSET: f64 = 0.125;
 /// Vanilla `LivingEntity.aiStep` water damage for water-sensitive entities.
 const WATER_SENSITIVE_DAMAGE: f32 = 1.0;
+/// Velocity scale applied after a spin attack touches a living entity.
+const AUTO_SPIN_ATTACK_REBOUND_SCALE: f64 = -0.2;
 
 /// A trait for living entities that can take damage, heal, and die.
 ///
@@ -1959,6 +1961,46 @@ pub trait LivingEntity: Entity {
             .then_some((active.hand(), use_item))
     }
 
+    /// Returns whether this entity is in a riptide spin attack.
+    fn is_auto_spin_attack(&self) -> bool {
+        self.living_base().is_auto_spin_attack()
+    }
+
+    /// Writes the synced `LIVING_ENTITY_FLAG_SPIN_ATTACK` bit.
+    ///
+    /// Only players start spin attacks (`Player.startAutoSpinAttack`), so other
+    /// living entities never have the bit set and need no override.
+    fn set_auto_spin_attack_flag(&self, _active: bool) {}
+
+    /// Attacks `target` after touching it during a spin attack. Vanilla
+    /// `LivingEntity` does nothing; players perform a melee attack.
+    fn do_auto_attack_on_touch(&self, _target: &SharedEntity) {}
+
+    /// Ends the spin attack on the first living entity in the swept box, or on
+    /// a horizontal collision, then clears the spin state once its ticks run out.
+    fn check_auto_spin_attack(&self, old: &WorldAabb, current: &WorldAabb) {
+        let swept = WorldAabb::encapsulating(old, current);
+        let touched = self.level().and_then(|world| {
+            world
+                .get_entities_in_aabb_excluding(&swept, self.as_entity_event_source(), |entity| {
+                    !entity.is_spectator()
+                })
+                .into_iter()
+                .find(|entity| entity.as_living_entity().is_some())
+        });
+        if let Some(target) = touched {
+            self.do_auto_attack_on_touch(&target);
+            self.living_base().stop_auto_spin_attack_ticks();
+            self.set_velocity(self.velocity() * AUTO_SPIN_ATTACK_REBOUND_SCALE);
+        } else if self.horizontal_collision() {
+            self.living_base().stop_auto_spin_attack_ticks();
+        }
+
+        if self.living_base().clear_finished_auto_spin_attack() {
+            self.set_auto_spin_attack_flag(false);
+        }
+    }
+
     /// Checks if the entity is fall flying (using elytra).
     fn is_fall_flying(&self) -> bool {
         self.living_base().is_fall_flying()
@@ -2736,6 +2778,7 @@ pub trait LivingEntity: Entity {
             self.reset_fall_distance();
         }
 
+        let before_travel_box = self.bounding_box();
         let input = self.travel_input();
         let input = DVec3::new(
             f64::from(input.sideways()),
@@ -2755,6 +2798,9 @@ pub trait LivingEntity: Entity {
 
         self.apply_effects_from_blocks();
         self.tick_freezing();
+        if self.living_base().decrement_auto_spin_attack_ticks() {
+            self.check_auto_spin_attack(&before_travel_box, &self.bounding_box());
+        }
         self.push_entities();
         if self.is_sensitive_to_water()
             && self.is_in_water_or_rain()

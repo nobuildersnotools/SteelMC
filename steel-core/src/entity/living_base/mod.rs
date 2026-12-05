@@ -680,6 +680,41 @@ impl ActiveItemUseState {
     }
 }
 
+/// Riptide spin-attack state (`autoSpinAttackTicks`, `autoSpinAttackDmg` and
+/// `autoSpinAttackItemStack`).
+#[derive(Debug, Clone)]
+pub struct AutoSpinAttackState {
+    ticks: i32,
+    damage: f32,
+    item_stack: Option<ItemStack>,
+}
+
+impl AutoSpinAttackState {
+    const NONE: Self = Self {
+        ticks: 0,
+        damage: 0.0,
+        item_stack: None,
+    };
+
+    /// Returns the remaining active ticks.
+    #[must_use]
+    pub const fn ticks(&self) -> i32 {
+        self.ticks
+    }
+
+    /// Returns the base damage dealt to entities touched while spinning.
+    #[must_use]
+    pub const fn damage(&self) -> f32 {
+        self.damage
+    }
+
+    /// Returns the item that started the spin attack.
+    #[must_use]
+    pub const fn item_stack(&self) -> Option<&ItemStack> {
+        self.item_stack.as_ref()
+    }
+}
+
 #[derive(Debug, Clone)]
 struct LivingEntityState {
     effects_dirty: bool,
@@ -713,6 +748,7 @@ struct LivingEntityState {
     rotation: LivingRotationState,
     swing: LivingSwingState,
     active_item_use: Option<ActiveItemUseState>,
+    auto_spin_attack: AutoSpinAttackState,
     no_jump_delay: i32,
     no_action_time: i32,
     combat_tracker: CombatTracker,
@@ -752,6 +788,7 @@ impl LivingEntityState {
             rotation: LivingRotationState::new(),
             swing: LivingSwingState::new(),
             active_item_use: None,
+            auto_spin_attack: AutoSpinAttackState::NONE,
             no_jump_delay: 0,
             no_action_time: 0,
             combat_tracker: CombatTracker::new(),
@@ -1551,6 +1588,56 @@ impl LivingEntityBase {
     /// Sets the vanilla living-entity fall-flying state.
     pub fn set_fall_flying(&self, fall_flying: bool) {
         self.state.lock().fall_flying = fall_flying;
+    }
+
+    /// Returns whether a spin attack is active. Mirrors the synced
+    /// `LIVING_ENTITY_FLAG_SPIN_ATTACK` bit, which is set and cleared together
+    /// with the spin-attack item.
+    #[must_use]
+    pub fn is_auto_spin_attack(&self) -> bool {
+        self.state.lock().auto_spin_attack.item_stack.is_some()
+    }
+
+    /// Returns a snapshot of the riptide spin-attack state.
+    #[must_use]
+    pub fn auto_spin_attack(&self) -> AutoSpinAttackState {
+        self.state.lock().auto_spin_attack.clone()
+    }
+
+    /// Starts a spin attack lasting `ticks`, dealing `damage` with `item_stack`.
+    pub fn start_auto_spin_attack(&self, ticks: i32, damage: f32, item_stack: ItemStack) {
+        self.state.lock().auto_spin_attack = AutoSpinAttackState {
+            ticks,
+            damage,
+            item_stack: Some(item_stack),
+        };
+    }
+
+    /// Decrements the active spin-attack ticks, returning whether a spin was
+    /// active before this tick.
+    pub fn decrement_auto_spin_attack_ticks(&self) -> bool {
+        let mut state = self.state.lock();
+        if state.auto_spin_attack.ticks <= 0 {
+            return false;
+        }
+        state.auto_spin_attack.ticks -= 1;
+        true
+    }
+
+    /// Ends the spin attack's active ticks without clearing its damage or item.
+    pub fn stop_auto_spin_attack_ticks(&self) {
+        self.state.lock().auto_spin_attack.ticks = 0;
+    }
+
+    /// Clears the spin-attack damage and item once its ticks have run out.
+    /// Returns whether the spin attack has ended.
+    pub fn clear_finished_auto_spin_attack(&self) -> bool {
+        let mut state = self.state.lock();
+        if state.auto_spin_attack.ticks > 0 {
+            return false;
+        }
+        state.auto_spin_attack = AutoSpinAttackState::NONE;
+        true
     }
 
     /// Returns ticks this entity has been fall-flying (elytra gliding).
