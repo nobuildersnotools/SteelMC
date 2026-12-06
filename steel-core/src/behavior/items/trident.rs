@@ -114,9 +114,12 @@ impl ItemBehavior for TridentItem {
 
         let sound = Self::throw_sound(stack);
         player.award_stat(&vanilla_stat_types::ITEM_USED, stack.item());
-        stack.hurt_without_breaking(1, player.has_infinite_materials());
 
         if riptide_strength == 0.0 {
+            // Vanilla `addFreshEntity` cannot drop the trident; Steel's add can, so
+            // keep the pre-throw stack to give back instead of deleting the item.
+            let stack_before_throw = stack.clone();
+            stack.hurt_without_breaking(1, player.has_infinite_materials());
             let mut thrown = stack.consume_and_return(1, player.has_infinite_materials());
             let trident = ThrownTridentEntity::from_owner(
                 next_entity_id(),
@@ -136,6 +139,7 @@ impl ItemBehavior for TridentItem {
                 SHOOT_UNCERTAINTY,
                 trident,
             ) else {
+                *stack = stack_before_throw;
                 return false;
             };
             world.play_sound_at(
@@ -149,9 +153,13 @@ impl ItemBehavior for TridentItem {
             return true;
         }
 
+        let Some(hand) = player.active_item_use_hand() else {
+            return false;
+        };
+        stack.hurt_without_breaking(1, player.has_infinite_materials());
         let (yaw, pitch) = player.rotation();
         player.push_impulse(Self::riptide_push(yaw, pitch, riptide_strength));
-        player.start_auto_spin_attack(SPIN_ATTACK_TICKS, SPIN_ATTACK_DAMAGE, stack.clone());
+        player.start_auto_spin_attack(SPIN_ATTACK_TICKS, SPIN_ATTACK_DAMAGE, hand, stack.clone());
         if player.on_ground() {
             let _ = Arc::clone(&player).move_entity(
                 MoverType::SelfMovement,

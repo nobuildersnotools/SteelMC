@@ -1980,18 +1980,21 @@ pub trait LivingEntity: Entity {
     /// a horizontal collision, then clears the spin state once its ticks run out.
     fn check_auto_spin_attack(&self, old: &WorldAabb, current: &WorldAabb) {
         let swept = WorldAabb::encapsulating(old, current);
-        let touched = self.level().and_then(|world| {
-            world
-                .get_entities_in_aabb_excluding(&swept, self.as_entity_event_source(), |entity| {
-                    !entity.is_spectator()
-                })
-                .into_iter()
-                .find(|entity| entity.as_living_entity().is_some())
+        let entities = self.level().map_or_else(Vec::new, |world| {
+            world.get_entities_in_aabb_excluding(&swept, self.as_entity_event_source(), |entity| {
+                !entity.is_spectator()
+            })
         });
-        if let Some(target) = touched {
-            self.do_auto_attack_on_touch(&target);
-            self.living_base().stop_auto_spin_attack_ticks();
-            self.set_velocity(self.velocity() * AUTO_SPIN_ATTACK_REBOUND_SCALE);
+        // Any non-spectator entity in the box, living or not, skips the wall check.
+        if !entities.is_empty() {
+            if let Some(target) = entities
+                .iter()
+                .find(|entity| entity.as_living_entity().is_some())
+            {
+                self.do_auto_attack_on_touch(target);
+                self.living_base().stop_auto_spin_attack_ticks();
+                self.set_velocity(self.velocity() * AUTO_SPIN_ATTACK_REBOUND_SCALE);
+            }
         } else if self.horizontal_collision() {
             self.living_base().stop_auto_spin_attack_ticks();
         }

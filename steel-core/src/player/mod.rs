@@ -388,9 +388,15 @@ impl Player {
 
     /// Starts a riptide spin attack lasting `ticks` that deals `damage` with
     /// `item_stack` to the first living entity it touches.
-    pub fn start_auto_spin_attack(&self, ticks: i32, damage: f32, item_stack: ItemStack) {
+    pub fn start_auto_spin_attack(
+        &self,
+        ticks: i32,
+        damage: f32,
+        hand: InteractionHand,
+        item_stack: ItemStack,
+    ) {
         self.living_base
-            .start_auto_spin_attack(ticks, damage, item_stack);
+            .start_auto_spin_attack(ticks, damage, hand, item_stack);
         // TODO: remove shoulder entities once parrots can ride shoulders.
         self.set_auto_spin_attack_flag(true);
     }

@@ -149,24 +149,22 @@ impl CrossbowItem {
         let Some((ammo, slot)) = shooter.get_ammo(crossbow) else {
             return false;
         };
+        // Steel templates can reject stacks that vanilla accepts, so check before
+        // drawing to keep invalid ammo in the inventory instead of consuming it.
+        if let Err(error) = ItemStackTemplate::from_stack(&ammo.copy_with_count(1)) {
+            log::warn!("cannot load invalid ammo into crossbow: {error}");
+            return false;
+        }
         let drawn = self.draw(crossbow, &ammo, slot, shooter);
         if drawn.is_empty() {
             return false;
         }
-        let templates = drawn
-            .iter()
-            .filter_map(|stack| ItemStackTemplate::from_stack(stack).ok())
-            .collect();
-        match ChargedProjectiles::new(templates) {
-            Ok(projectiles) => {
-                crossbow.set(CHARGED_PROJECTILES, projectiles);
-                true
-            }
-            Err(error) => {
-                log::debug!("failed to store crossbow projectiles: {error}");
-                false
-            }
+        let projectiles = ChargedProjectiles::of_non_empty(&drawn);
+        if projectiles.items().len() != drawn.len() {
+            log::warn!("Tried to load invalid items as charged projectiles");
         }
+        crossbow.set(CHARGED_PROJECTILES, projectiles);
+        true
     }
 
     /// Fires and clears every loaded projectile.

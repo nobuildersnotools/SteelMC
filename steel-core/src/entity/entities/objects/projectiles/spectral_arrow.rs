@@ -32,7 +32,7 @@ use crate::world::{ClipHitResult, World};
 const DEFAULT_DURATION: i32 = 200;
 
 /// Spawn offset below the shooter's eye.
-const SPAWN_EYE_OFFSET: f64 = 0.1;
+const SPAWN_EYE_OFFSET: f64 = 0.1_f32 as f64;
 
 /// A spectral arrow.
 #[entity_behavior(class = "SpectralArrow")]

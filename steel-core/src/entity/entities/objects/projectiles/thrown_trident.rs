@@ -36,7 +36,7 @@ use crate::player::Player;
 use crate::world::{ClipHitResult, World};
 
 /// Spawn offset below the thrower's eye.
-const SPAWN_EYE_OFFSET: f64 = 0.1;
+const SPAWN_EYE_OFFSET: f64 = 0.1_f32 as f64;
 
 const WATER_INERTIA: f32 = 0.99;
 
@@ -241,11 +241,15 @@ impl ThrownTridentEntity {
             position.y + to_owner.y * RETURN_VERTICAL_PULL * loyalty,
             position.z,
         );
+        // A vertical-only move stays in the same chunk column, so this only fails
+        // once the trident is no longer live; stop returning instead of
+        // accelerating an entity the world no longer owns.
         if let Err(error) = self.try_set_position(pulled) {
             log::debug!(
                 "Rejected trident return movement for entity {}: {error}",
                 self.id()
             );
+            return;
         }
         self.set_velocity(
             self.velocity() * RETURN_VELOCITY_RETENTION

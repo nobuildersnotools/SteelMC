@@ -39,7 +39,7 @@ const EXPOSED_POTION_DECAY_TIME: i32 = 600;
 const NO_EFFECT_COLOR: i32 = -1;
 
 /// Spawn offset below the shooter's eye.
-const SPAWN_EYE_OFFSET: f64 = 0.1;
+const SPAWN_EYE_OFFSET: f64 = 0.1_f32 as f64;
 
 /// A plain (possibly tipped) arrow.
 #[entity_behavior(class = "Arrow")]

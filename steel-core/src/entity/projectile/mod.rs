@@ -930,7 +930,7 @@ where
         uncertainty,
     );
     let entity: SharedEntity = Arc::new(projectile);
-    if let Err(error) = world.try_add_entity(Arc::clone(&entity)) {
+    if let Err(error) = world.try_add_entity_or_defer(Arc::clone(&entity)) {
         log::debug!("failed to spawn projectile: {error}");
         return None;
     }

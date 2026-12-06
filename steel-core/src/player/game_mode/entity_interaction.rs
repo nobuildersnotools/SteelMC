@@ -93,15 +93,16 @@ impl Player {
         stack.copy_with_count(stack.count())
     }
 
-    /// Returns the spin-attack item while spinning, otherwise the main-hand item
-    /// (vanilla `Player.getWeaponItem`).
-    fn spin_or_weapon_item(&self) -> ItemStack {
+    /// Returns the spin-attack item and the hand holding it while spinning,
+    /// otherwise the main-hand item (vanilla `Player.getWeaponItem`).
+    fn spin_or_weapon_item(&self) -> (InteractionHand, ItemStack) {
+        let spin = self.living_base().auto_spin_attack();
         if self.is_auto_spin_attack()
-            && let Some(item) = self.living_base().auto_spin_attack().item_stack()
+            && let Some(item) = spin.item_stack()
         {
-            return item.clone();
+            return (spin.hand(), item.clone());
         }
-        self.weapon_item()
+        (InteractionHand::MainHand, self.weapon_item())
     }
 
     fn damage_source_for_attack_type(
@@ -452,7 +453,13 @@ impl Player {
         }
 
         self.attack_visual_effects(entity, AttackVisualKind::Stab, magic_boost);
-        self.item_attack_interaction(target, attacking_item, &damage_source, damage_dealt);
+        self.item_attack_interaction(
+            target,
+            InteractionHand::MainHand,
+            attacking_item,
+            &damage_source,
+            damage_dealt,
+        );
         self.set_last_hurt_mob(Some(target));
         self.cause_food_exhaustion(food_constants::EXHAUSTION_ATTACK);
         true
@@ -512,7 +519,7 @@ impl Player {
             return false;
         }
 
-        let attacking_item = self.spin_or_weapon_item();
+        let (attacking_hand, attacking_item) = self.spin_or_weapon_item();
         let (attribute_damage, attack_speed, attack_knockback) = {
             let attributes = self.attributes().lock();
             (
@@ -596,7 +603,13 @@ impl Player {
                 AttackVisualKind::melee(critical_attack, sweep_attack, full_strength_attack);
             self.attack_visual_effects(entity, visual_kind, magic_boost);
             self.set_last_hurt_mob(Some(target));
-            self.item_attack_interaction(target, attacking_item, &damage_source, true);
+            self.item_attack_interaction(
+                target,
+                attacking_hand,
+                attacking_item,
+                &damage_source,
+                true,
+            );
             self.damage_stats_and_hearts(entity, old_entity_living_health);
             self.cause_food_exhaustion(food_constants::EXHAUSTION_ATTACK);
         } else {
@@ -752,9 +765,12 @@ impl Player {
         self.send_packet(packet);
     }
 
+    /// Runs the weapon hooks on the attacking item, which lives in
+    /// `attacking_hand`, and empties that hand if the item breaks.
     fn item_attack_interaction(
         &self,
         target: &SharedEntity,
+        attacking_hand: InteractionHand,
         attacking_item: ItemStack,
         damage_source: &DamageSource,
         apply_to_target: bool,
@@ -766,7 +782,7 @@ impl Player {
         let post_attack_context = EnchantmentPostAttackContext::new(target, damage_source);
         let item_hurt_enemy = {
             let mut inventory = self.inventory.lock();
-            inventory.mutate_item_in_hand(InteractionHand::MainHand, |stack| {
+            inventory.mutate_item_in_hand(attacking_hand, |stack| {
                 if stack.is_empty() {
                     return false;
                 }
@@ -797,7 +813,7 @@ impl Player {
         };
         let has_infinite_materials = self.has_infinite_materials();
         let mut inventory = self.inventory.lock();
-        inventory.mutate_item_in_hand(InteractionHand::MainHand, |stack| {
+        inventory.mutate_item_in_hand(attacking_hand, |stack| {
             if stack.is_empty() {
                 return;
             }

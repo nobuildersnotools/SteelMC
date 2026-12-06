@@ -119,6 +119,20 @@ impl ChargedProjectiles {
         Ok(Self { items })
     }
 
+    /// Converts the non-empty `stacks` into templates, skipping any that cannot
+    /// become one and keeping at most [`Self::MAX_SIZE`]. Callers compare
+    /// `items().len()` against the input to detect dropped stacks.
+    #[must_use]
+    pub fn of_non_empty(stacks: &[ItemStack]) -> Self {
+        let items = stacks
+            .iter()
+            .filter(|stack| !stack.is_empty())
+            .filter_map(|stack| ItemStackTemplate::from_stack(stack).ok())
+            .take(Self::MAX_SIZE)
+            .collect();
+        Self { items }
+    }
+
     #[must_use]
     pub fn items(&self) -> &[ItemStackTemplate] {
         &self.items

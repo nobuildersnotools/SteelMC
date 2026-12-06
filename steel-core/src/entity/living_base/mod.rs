@@ -686,6 +686,8 @@ impl ActiveItemUseState {
 pub struct AutoSpinAttackState {
     ticks: i32,
     damage: f32,
+    /// Hand holding the spin item; Steel's stand-in for vanilla's stack reference.
+    hand: InteractionHand,
     item_stack: Option<ItemStack>,
 }
 
@@ -693,6 +695,7 @@ impl AutoSpinAttackState {
     const NONE: Self = Self {
         ticks: 0,
         damage: 0.0,
+        hand: InteractionHand::MainHand,
         item_stack: None,
     };
 
@@ -706,6 +709,12 @@ impl AutoSpinAttackState {
     #[must_use]
     pub const fn damage(&self) -> f32 {
         self.damage
+    }
+
+    /// Returns the hand that held the item when the spin attack started.
+    #[must_use]
+    pub const fn hand(&self) -> InteractionHand {
+        self.hand
     }
 
     /// Returns the item that started the spin attack.
@@ -1604,11 +1613,19 @@ impl LivingEntityBase {
         self.state.lock().auto_spin_attack.clone()
     }
 
-    /// Starts a spin attack lasting `ticks`, dealing `damage` with `item_stack`.
-    pub fn start_auto_spin_attack(&self, ticks: i32, damage: f32, item_stack: ItemStack) {
+    /// Starts a spin attack lasting `ticks`, dealing `damage` with the
+    /// `item_stack` held in `hand`.
+    pub fn start_auto_spin_attack(
+        &self,
+        ticks: i32,
+        damage: f32,
+        hand: InteractionHand,
+        item_stack: ItemStack,
+    ) {
         self.state.lock().auto_spin_attack = AutoSpinAttackState {
             ticks,
             damage,
+            hand,
             item_stack: Some(item_stack),
         };
     }
