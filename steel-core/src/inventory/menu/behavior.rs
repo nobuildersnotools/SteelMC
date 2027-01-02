@@ -32,6 +32,9 @@ use crate::{
 pub struct MenuBehavior {
     /// The slots in this menu.
     slots: Vec<Box<dyn Slot>>,
+    /// Physical position of each slot, kept together so the per-tick sync
+    /// does not have to visit every boxed slot.
+    physical_keys: Box<[Option<(ContainerId, usize)>]>,
     /// The client's perception of the itemstacks.
     remote_slots: Vec<RemoteSlot>,
     /// The item being carried by the cursor.
@@ -85,6 +88,10 @@ impl MenuBehavior {
         let slot_count = slots.len();
         Self {
             instance,
+            physical_keys: slots
+                .iter()
+                .map(|slot| slot.storage().physical_key())
+                .collect(),
             slots,
             remote_slots: vec![RemoteSlot::Unknown; slot_count],
             carried: ItemStack::empty(),
@@ -485,6 +492,16 @@ impl MenuBehavior {
         }
     }
 
+    /// Returns the item in a slot, reading physical slots straight from their container.
+    fn slot_item<'a>(&self, guard: &'a ContainerLockGuard, index: usize) -> &'a ItemStack {
+        if let Some((container_id, container_slot)) = self.physical_keys[index]
+            && let Some(container) = guard.get(container_id)
+        {
+            return container.get_item(container_slot);
+        }
+        self.slots[index].get_item(guard)
+    }
+
     /// Syncs only the changed slots, carried item and data slots to the client,
     /// once per tick.
     pub fn broadcast_changes(&mut self, connection: &Arc<PlayerConnection>) {
@@ -494,7 +511,7 @@ impl MenuBehavior {
 
         let mut changed: Vec<(usize, ItemStack)> = Vec::new();
         for index in 0..self.slots.len() {
-            let item = self.slots[index].get_item(&guard);
+            let item = self.slot_item(&guard, index);
             if self.remote_slots[index].matches(item) {
                 // Cache a matched hash as Known to avoid re-hashing next tick.
                 if matches!(self.remote_slots[index], RemoteSlot::Hashed(_)) {

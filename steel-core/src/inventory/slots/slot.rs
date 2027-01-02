@@ -81,6 +81,9 @@ pub trait Slot: ErasedType + Send + Sync {
     fn storage(&self) -> &SlotStorage;
 
     /// Returns a reference to the item in this slot.
+    ///
+    /// A slot with physical storage must return the item at that position; menus
+    /// read it from the container directly when synchronizing.
     fn get_item<'a>(&self, guard: &'a ContainerLockGuard) -> &'a ItemStack;
 
     /// Returns a mutable reference to the item in this slot.

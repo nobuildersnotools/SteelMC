@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use parking_lot::ArcMutexGuard;
 use parking_lot::RawMutex;
-use rustc_hash::FxHashMap;
 
 use steel_registry::item_stack::ItemStack;
 use steel_utils::locks::Shared;
@@ -213,8 +212,6 @@ pub struct ContainerLockGuard {
     sources: Vec<(ContainerId, ContainerRef)>,
     // Store locked guards in deterministic order
     guards: Vec<(ContainerId, LockedContainer)>,
-    // For quick lookup
-    id_to_index: FxHashMap<ContainerId, usize>,
 }
 
 impl ContainerLockGuard {
@@ -268,18 +265,14 @@ impl ContainerLockGuard {
             guards.push((*id, guard));
         }
 
-        // Build index map
-        let id_to_index = guards
-            .iter()
-            .enumerate()
-            .map(|(idx, (id, _))| (*id, idx))
-            .collect();
+        Self { sources, guards }
+    }
 
-        Self {
-            sources,
-            guards,
-            id_to_index,
-        }
+    /// Position of a locked container in `guards` and `sources`.
+    ///
+    /// A menu locks only a handful of containers, so scanning beats hashing.
+    fn index_of(&self, id: ContainerId) -> Option<usize> {
+        self.guards.iter().position(|(locked, _)| *locked == id)
     }
 
     /// Get mutable access to N locked containers simultaneously
@@ -291,7 +284,7 @@ impl ContainerLockGuard {
     ) -> Option<[&mut dyn Container; N]> {
         let mut indices = [0usize; N];
         for (i, id) in ids.iter().enumerate() {
-            indices[i] = *self.id_to_index.get(id)?;
+            indices[i] = self.index_of(*id)?;
         }
         let entries = self.guards.get_disjoint_mut(indices).ok()?;
         Some(entries.map(|(_, locked)| &mut **locked as &mut dyn Container))
@@ -311,9 +304,10 @@ impl ContainerLockGuard {
     /// Get immutable access to a locked container.
     #[must_use]
     pub fn get(&self, id: impl Into<ContainerId>) -> Option<&dyn Container> {
-        self.id_to_index
-            .get(&id.into())
-            .and_then(|&idx| self.guards.get(idx))
+        let id = id.into();
+        self.guards
+            .iter()
+            .find(|(locked, _)| *locked == id)
             .map(|(_, guard)| &**guard as &dyn Container)
     }
 
@@ -322,10 +316,10 @@ impl ContainerLockGuard {
     /// This bypasses owner notification and is only for deliberate no-update
     /// mutation or callers that establish the notification boundary separately.
     pub fn get_mut(&mut self, id: impl Into<ContainerId>) -> Option<&mut dyn Container> {
-        self.id_to_index
-            .get(&id.into())
-            .copied()
-            .and_then(|idx| self.guards.get_mut(idx))
+        let id = id.into();
+        self.guards
+            .iter_mut()
+            .find(|(locked, _)| *locked == id)
             .map(|(_, guard)| &mut **guard as &mut dyn Container)
     }
 
@@ -335,7 +329,7 @@ impl ContainerLockGuard {
     /// `setItem`, before a `Slot::set` performs its separate notification.
     pub fn set_item(&mut self, id: impl Into<ContainerId>, slot: usize, stack: ItemStack) -> bool {
         let id = id.into();
-        let Some(&index) = self.id_to_index.get(&id) else {
+        let Some(index) = self.index_of(id) else {
             return false;
         };
         self.guards[index].1.set_item(slot, stack);
@@ -352,7 +346,7 @@ impl ContainerLockGuard {
         amount: i32,
     ) -> Option<ItemStack> {
         let id = id.into();
-        let index = *self.id_to_index.get(&id)?;
+        let index = self.index_of(id)?;
         let removed = self.guards.get_mut(index)?.1.remove_item(slot, amount);
         if !removed.is_empty() {
             let owner = self.sources.get(index)?.1.owner.clone();
@@ -365,7 +359,7 @@ impl ContainerLockGuard {
     /// after releasing every lock held by this guard.
     pub fn set_changed(&mut self, id: impl Into<ContainerId>) -> bool {
         let id = id.into();
-        let Some(&index) = self.id_to_index.get(&id) else {
+        let Some(index) = self.index_of(id) else {
             return false;
         };
         self.guards[index].1.set_changed();
@@ -433,8 +427,8 @@ impl ContainerLockGuard {
         A: Container + DowncastType,
         B: Container + DowncastType,
     {
-        let first_index = *self.id_to_index.get(&first.into())?;
-        let second_index = *self.id_to_index.get(&second.into())?;
+        let first_index = self.index_of(first.into())?;
+        let second_index = self.index_of(second.into())?;
         if first_index == second_index {
             return None;
         }
@@ -453,7 +447,7 @@ impl ContainerLockGuard {
     /// Check if a container is locked.
     #[must_use]
     pub fn contains(&self, id: ContainerId) -> bool {
-        self.id_to_index.contains_key(&id)
+        self.index_of(id).is_some()
     }
 }
 
