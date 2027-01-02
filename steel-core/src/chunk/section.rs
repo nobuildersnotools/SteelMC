@@ -149,6 +149,18 @@ impl SectionHolder {
         self.section.read()
     }
 
+    /// Acquires a read lock for random-tick sampling, indexing the ticking positions if needed.
+    pub(crate) fn read_for_random_ticks(&self) -> RwLockReadGuard<'_, ChunkSection> {
+        let section = self.section.read();
+        if !matches!(section.random_tick_positions, RandomTickPositions::Unknown) {
+            return section;
+        }
+        drop(section);
+
+        self.write().index_random_tick_positions();
+        self.section.read()
+    }
+
     /// Attempts to acquire a read lock on the section.
     #[inline]
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, ChunkSection>> {
@@ -232,6 +244,11 @@ impl<'a> SectionWriteGuard<'a> {
     pub fn recalculate_counts(&mut self) {
         self.guard.recalculate_counts();
     }
+
+    fn index_random_tick_positions(&mut self) {
+        let section = &mut *self.guard;
+        section.random_tick_positions = RandomTickPositions::from_palette(&section.states);
+    }
 }
 
 impl Deref for SectionWriteGuard<'_> {
@@ -246,7 +263,7 @@ impl DerefMut for SectionWriteGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         // Arbitrary mutable access can reach the block palette without going through a
         // tracked setter. Keep the exposure certificate conservative until a recount rebuilds it.
-        self.guard.invalidate_stable_air_occupancy();
+        self.guard.invalidate_spatial_indexes();
         &mut self.guard
     }
 }
@@ -278,9 +295,103 @@ pub(crate) struct BlockStateSectionCounts {
     randomly_ticking_fluid: bool,
 }
 
+impl BlockStateSectionCounts {
+    const fn ticks_randomly(self) -> bool {
+        self.randomly_ticking_block || self.randomly_ticking_fluid
+    }
+}
+
 const BLOCKS_PER_SECTION: u16 = BlockPalette::VOLUME as u16;
 const INLINE_STABLE_AIR_STATES: usize = 3;
-const STABLE_AIR_OCCUPANCY_ROW_COUNT: usize = BlockPalette::SIZE * BlockPalette::SIZE;
+const INLINE_RANDOM_TICK_STATES: usize = 4;
+/// X rows in a section, ordered by Y and then Z.
+const SECTION_ROW_COUNT: usize = BlockPalette::SIZE * BlockPalette::SIZE;
+
+/// Positions in a section whose block or fluid ticks randomly.
+///
+/// Most random-tick samples land on blocks that do not tick. Testing the drawn position here
+/// rejects those samples without reading the block palette.
+#[derive(Debug)]
+enum RandomTickPositions {
+    /// Not built yet, or invalidated by untracked palette access.
+    Unknown,
+    Known {
+        /// Y layers with at least one ticking position.
+        layers: u16,
+        rows: Box<[u16; SECTION_ROW_COUNT]>,
+    },
+}
+
+impl RandomTickPositions {
+    fn from_palette(states: &BlockPalette) -> Self {
+        let data = match states {
+            BlockPalette::Homogeneous(state) => {
+                let row = if ChunkSection::ticks_randomly(*state) {
+                    u16::MAX
+                } else {
+                    0
+                };
+                return Self::Known {
+                    layers: row,
+                    rows: Box::new([row; SECTION_ROW_COUNT]),
+                };
+            }
+            BlockPalette::Heterogeneous(data) => data,
+            BlockPalette::Building(_) => return Self::Unknown,
+        };
+
+        // Classify each palette entry once instead of every block position.
+        let ticking_states: SmallVec<BlockStateId, INLINE_RANDOM_TICK_STATES> = data
+            .palette()
+            .iter()
+            .filter(|(state, count)| *count > 0 && ChunkSection::ticks_randomly(*state))
+            .map(|(state, _)| *state)
+            .collect();
+
+        let mut layers = 0;
+        let mut rows = Box::new([0; SECTION_ROW_COUNT]);
+        if !ticking_states.is_empty() {
+            // Palette cubes iterate in Y, Z, X order, so each run of 16 values is one row.
+            for (index, state) in data.iter_values().enumerate() {
+                if ticking_states.contains(&state) {
+                    rows[index / BlockPalette::SIZE] |= 1_u16 << (index % BlockPalette::SIZE);
+                    layers |= 1_u16 << (index / SECTION_ROW_COUNT);
+                }
+            }
+        }
+        Self::Known { layers, rows }
+    }
+
+    fn record_change(&mut self, x: usize, y: usize, z: usize, ticks: bool) {
+        let Self::Known { layers, rows } = self else {
+            return;
+        };
+
+        let layer_start = y * BlockPalette::SIZE;
+        if ticks {
+            rows[layer_start + z] |= 1_u16 << x;
+            *layers |= 1_u16 << y;
+            return;
+        }
+
+        rows[layer_start + z] &= !(1_u16 << x);
+        if rows[layer_start..layer_start + BlockPalette::SIZE]
+            .iter()
+            .all(|row| *row == 0)
+        {
+            *layers &= !(1_u16 << y);
+        }
+    }
+
+    fn may_contain(&self, x: usize, y: usize, z: usize) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Known { layers, rows } => {
+                layers & (1_u16 << y) != 0 && rows[y * BlockPalette::SIZE + z] & (1_u16 << x) != 0
+            }
+        }
+    }
+}
 
 /// Section-local occupancy of every state except Vanilla's three immutable air blocks.
 ///
@@ -293,7 +404,7 @@ enum StableAirOccupancy {
     Empty,
     Full,
     Mixed {
-        rows: Box<[u16; STABLE_AIR_OCCUPANCY_ROW_COUNT]>,
+        rows: Box<[u16; SECTION_ROW_COUNT]>,
         occupied_count: u16,
     },
 }
@@ -327,7 +438,7 @@ impl StableAirOccupancy {
             return Self::Empty;
         }
 
-        let mut rows = Box::new([0; STABLE_AIR_OCCUPANCY_ROW_COUNT]);
+        let mut rows = Box::new([0; SECTION_ROW_COUNT]);
         // Palette cubes iterate in Y, Z, X order, so each run of 16 values is one row.
         for (index, state) in data.iter_values().enumerate() {
             if !air_states.contains(&state) {
@@ -361,7 +472,7 @@ impl StableAirOccupancy {
             Self::Unknown => {}
             Self::Empty => {
                 debug_assert!(new_occupied);
-                let mut rows = Box::new([0; STABLE_AIR_OCCUPANCY_ROW_COUNT]);
+                let mut rows = Box::new([0; SECTION_ROW_COUNT]);
                 rows[row_index] = bit;
                 *self = Self::Mixed {
                     rows,
@@ -370,7 +481,7 @@ impl StableAirOccupancy {
             }
             Self::Full => {
                 debug_assert!(old_occupied);
-                let mut rows = Box::new([u16::MAX; STABLE_AIR_OCCUPANCY_ROW_COUNT]);
+                let mut rows = Box::new([u16::MAX; SECTION_ROW_COUNT]);
                 rows[row_index] &= !bit;
                 *self = Self::Mixed {
                     rows,
@@ -395,18 +506,6 @@ impl StableAirOccupancy {
                     }
                 }
             }
-        }
-    }
-
-    fn contains(&self, x: usize, y: usize, z: usize) -> bool {
-        debug_assert!(x < BlockPalette::SIZE);
-        debug_assert!(y < BlockPalette::SIZE);
-        debug_assert!(z < BlockPalette::SIZE);
-
-        match self {
-            Self::Unknown | Self::Full => true,
-            Self::Empty => false,
-            Self::Mixed { rows, .. } => rows[y * BlockPalette::SIZE + z] & (1_u16 << x) != 0,
         }
     }
 
@@ -654,6 +753,8 @@ pub struct ChunkSection {
     ticking_fluid_count: u16,
     /// Conservative spatial certificate for immutable Vanilla air.
     stable_air_occupancy: StableAirOccupancy,
+    /// Where random ticks can take effect.
+    random_tick_positions: RandomTickPositions,
 }
 
 impl ChunkSection {
@@ -671,6 +772,7 @@ impl ChunkSection {
             ticking_block_count: 0,
             ticking_fluid_count: 0,
             stable_air_occupancy: StableAirOccupancy::Unknown,
+            random_tick_positions: RandomTickPositions::Unknown,
         }
     }
 
@@ -686,6 +788,7 @@ impl ChunkSection {
             ticking_block_count: 0,
             ticking_fluid_count: 0,
             stable_air_occupancy: StableAirOccupancy::Empty,
+            random_tick_positions: RandomTickPositions::Unknown,
         }
     }
 
@@ -695,13 +798,10 @@ impl ChunkSection {
         &self.states
     }
 
-    /// Reads a random-tick sample, skipping certified immutable Vanilla air.
-    ///
-    /// The occupancy rows avoid touching the much larger block cube for air
-    /// samples. Unknown occupancy still reads the live palette.
+    /// Reads a random-tick sample, skipping positions known not to tick.
     #[must_use]
     pub(crate) fn random_tick_sample(&self, x: usize, y: usize, z: usize) -> Option<BlockStateId> {
-        if !self.stable_air_occupancy.contains(x, y, z) {
+        if !self.random_tick_positions.may_contain(x, y, z) {
             return None;
         }
         Some(self.states.get(x, y, z))
@@ -777,8 +877,9 @@ impl ChunkSection {
             .box_is_clear(min_x, max_x, min_y, max_y, min_z, max_z)
     }
 
-    fn invalidate_stable_air_occupancy(&mut self) {
+    fn invalidate_spatial_indexes(&mut self) {
         self.stable_air_occupancy = StableAirOccupancy::Unknown;
+        self.random_tick_positions = RandomTickPositions::Unknown;
     }
 
     /// Appends block-light source positions in `ScalableLux` local-index order.
@@ -894,6 +995,7 @@ impl ChunkSection {
         self.ticking_block_count = ticking_blocks;
         self.ticking_fluid_count = ticking_fluids;
         self.stable_air_occupancy = stable_air_occupancy;
+        self.random_tick_positions = RandomTickPositions::Unknown;
     }
 
     const fn accumulate_counter_traits(
@@ -959,6 +1061,10 @@ impl ChunkSection {
             self.apply_count_change(old_counts, new_counts);
             self.stable_air_occupancy
                 .record_change(x, y, z, old_state, new_state);
+            if old_counts.ticks_randomly() != new_counts.ticks_randomly() {
+                self.random_tick_positions
+                    .record_change(x, y, z, new_counts.ticks_randomly());
+            }
         }
 
         old_state
@@ -976,7 +1082,7 @@ impl ChunkSection {
         z: usize,
         new_state: BlockStateId,
     ) -> BlockStateId {
-        self.invalidate_stable_air_occupancy();
+        self.invalidate_spatial_indexes();
         self.states.enter_building_mode();
         self.states.set(x, y, z, new_state)
     }
@@ -990,6 +1096,10 @@ impl ChunkSection {
             randomly_ticking_block: metadata.randomly_ticking_block(),
             randomly_ticking_fluid: metadata.randomly_ticking_fluid(),
         }
+    }
+
+    fn ticks_randomly(state: BlockStateId) -> bool {
+        Self::block_state_section_counts(state).ticks_randomly()
     }
 
     pub(crate) fn finalize_generation_counts_if_needed(&mut self) {

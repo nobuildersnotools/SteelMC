@@ -240,7 +240,7 @@ impl FullChunkRef<'_> {
             for _ in 0..random_tick_speed {
                 let (local_x, local_y, local_z) = random_positions.next_local();
                 let Some(state) = section_guard
-                    .get_or_insert_with(|| section.read())
+                    .get_or_insert_with(|| section.read_for_random_ticks())
                     .random_tick_sample(local_x, local_y, local_z)
                 else {
                     continue;

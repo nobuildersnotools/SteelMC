@@ -124,6 +124,21 @@ fn random_tick_sampling_observes_tracked_and_bulk_changes() {
         }
     }
 
+    /// An indexed section samples exactly the ticking blocks, each at its own position.
+    fn check_indexed_samples(section: &ChunkSection) {
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let state = section.states().get(x, y, z);
+                    assert_eq!(
+                        section.random_tick_sample(x, y, z),
+                        random_tick_kinds(state).map(|_| state),
+                    );
+                }
+            }
+        }
+    }
+
     init_vanilla_registry();
     let sections = Sections::from_owned(vec![ChunkSection::new_empty()].into_boxed_slice());
     let holder = &sections.sections[0];
@@ -138,6 +153,7 @@ fn random_tick_sampling_observes_tracked_and_bulk_changes() {
     check_samples(&holder.read());
     holder.write().recalculate_counts();
     check_samples(&holder.read());
+    check_indexed_samples(&holder.read_for_random_ticks());
 
     holder
         .write()
@@ -145,12 +161,26 @@ fn random_tick_sampling_observes_tracked_and_bulk_changes() {
     holder
         .write()
         .set_block_state(5, 6, 7, vanilla_blocks::OAK_LEAVES.default_state());
-    check_samples(&holder.read());
+    check_indexed_samples(&holder.read());
 
     sections.write_column_blocks(5, 7, &[(6, vanilla_blocks::VOID_AIR.default_state())]);
     check_samples(&holder.read());
     holder.write().recalculate_counts();
     check_samples(&holder.read());
+    check_indexed_samples(&holder.read_for_random_ticks());
+
+    // Tracked writes keep the index current without rebuilding it.
+    for filled in [
+        vanilla_blocks::FARMLAND.default_state(),
+        vanilla_blocks::STONE.default_state(),
+    ] {
+        for z in 0..16 {
+            for x in 0..16 {
+                holder.write().set_block_state(x, 3, z, filled);
+            }
+            check_indexed_samples(&holder.read());
+        }
+    }
 }
 
 struct ActivationRecordingBlockEntity {
