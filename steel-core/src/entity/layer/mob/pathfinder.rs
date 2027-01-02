@@ -188,10 +188,14 @@ impl Mob<'_> {
         }
 
         let path = self.create_path_to(request.target_pos, request.reach_range);
+        let has_path = path.is_some();
         self.mob_base()
             .navigation()
             .lock()
             .complete_recompute_path(path, request.game_time);
+        if has_path && let Some(world) = self.level() {
+            world.on_mob_path_started(self.id());
+        }
     }
 
     pub fn move_to_pos(&self, target: DVec3, speed_modifier: f64) -> bool {
@@ -251,13 +255,21 @@ impl Mob<'_> {
             self.mob_base().navigation().lock().stop();
             return false;
         };
-        let mut navigation = self.mob_base().navigation().lock();
         let Some(path) = path else {
-            navigation.stop();
+            self.mob_base().navigation().lock().stop();
             return false;
         };
 
-        navigation.move_to(world.as_ref(), path, speed_modifier, self.position())
+        let moving = self.mob_base().navigation().lock().move_to(
+            world.as_ref(),
+            path,
+            speed_modifier,
+            self.position(),
+        );
+        if moving {
+            world.on_mob_path_started(self.id());
+        }
+        moving
     }
 
     pub fn is_path_finding(&self) -> bool {

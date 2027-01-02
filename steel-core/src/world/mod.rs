@@ -495,7 +495,7 @@ impl World {
                 block_entity_tickers: block_entity_ticker::WorldBlockEntityTickers::new(),
                 game_event_listener_count: GameEventListenerCount::shared(),
                 entity_tracker: EntityTracker::new(),
-                navigating_mobs: NavigatingMobTracker::new(),
+                navigating_mobs: NavigatingMobTracker::default(),
                 path_type_cache: SyncMutex::new(PathTypeCache::new()),
                 weather: SyncMutex::new(weather),
                 redstone_torch_toggles: SyncMutex::new(

@@ -691,20 +691,76 @@ fn light_packet_tracking_border_matches_vanilla_pending_chunk_rule() {
 fn navigating_mob_tracker_tracks_only_pathfinder_mobs() {
     init_vanilla_registry();
 
-    let tracker = NavigatingMobTracker::new();
+    let tracker = NavigatingMobTracker::default();
     let non_pathfinder = TrackerTestEntity::shared(1);
     let chicken: SharedEntity =
         ChickenEntity::new(&vanilla_entities::CHICKEN, 2, DVec3::ZERO, Weak::new());
 
     tracker.track(&non_pathfinder);
-    assert_eq!(tracker.ids().len(), 0);
+    tracker.path_started(1);
+    assert!(!tracker.is_pathing(1));
 
     tracker.track(&chicken);
-    tracker.track(&chicken);
-    assert_eq!(tracker.ids(), [2]);
+    assert!(tracker.is_pathing(2));
+
+    assert!(tracker.mobs_to_reroute(BlockPos::ZERO).is_empty());
+    assert!(!tracker.is_pathing(2));
+    tracker.path_started(2);
+    assert!(tracker.is_pathing(2));
 
     tracker.untrack(2);
-    assert_eq!(tracker.ids().len(), 0);
+    tracker.path_started(2);
+    assert!(!tracker.is_pathing(2));
+}
+
+#[test]
+fn block_change_invalidates_a_path_started_after_the_mob_was_idle() {
+    init_vanilla_registry();
+    init_behaviors();
+    let fixture = fresh_loaded_test_world("block_change_invalidates_path");
+    let world = &fixture.world;
+    let stone = vanilla_blocks::STONE.default_state();
+    for x in 0..16 {
+        assert!(world.set_block(BlockPos::new(x, 63, 8), stone, UpdateFlags::UPDATE_NONE));
+    }
+    let pig = PigEntity::new(
+        &vanilla_entities::PIG,
+        next_entity_id(),
+        DVec3::new(1.5, 64.0, 8.5),
+        Arc::downgrade(world),
+    );
+    let entity: SharedEntity = Arc::<PigEntity>::clone(&pig);
+    if let Err(error) = world.try_add_entity(entity) {
+        panic!("pig should enter the loaded chunk: {error}");
+    }
+    pig.set_on_ground(true);
+
+    let between = BlockPos::new(6, 64, 8);
+    assert!(world.set_block(between, stone, UpdateFlags::UPDATE_ALL));
+    assert!(!world.navigating_mobs.is_pathing(pig.id()));
+    assert!(world.set_block(
+        between,
+        vanilla_blocks::AIR.default_state(),
+        UpdateFlags::UPDATE_ALL
+    ));
+
+    let mob = pig.mob();
+    assert!(mob.move_to_pos(DVec3::new(12.5, 64.0, 8.5), 1.0));
+    assert!(world.navigating_mobs.is_pathing(pig.id()));
+    assert!(
+        !mob.mob_base()
+            .navigation()
+            .lock()
+            .has_delayed_recomputation()
+    );
+
+    assert!(world.set_block(between, stone, UpdateFlags::UPDATE_ALL));
+    assert!(
+        mob.mob_base()
+            .navigation()
+            .lock()
+            .has_delayed_recomputation()
+    );
 }
 
 #[test]

@@ -346,24 +346,11 @@ impl World {
         }
 
         let game_time = self.game_time();
-        for entity_id in self.navigating_mobs.ids() {
-            let Some(entity) = self.entity_manager.get_by_id(entity_id) else {
-                self.navigating_mobs.untrack(entity_id);
-                continue;
-            };
+        for entity in self.navigating_mobs.mobs_to_reroute(pos) {
             let Some(pathfinder) = entity.cast::<PathfinderLayer>() else {
-                self.navigating_mobs.untrack(entity_id);
                 continue;
             };
             if !pathfinder.is_path_finding() {
-                continue;
-            }
-
-            let should_recompute = {
-                let navigation = pathfinder.mob_base().navigation().lock();
-                navigation.should_recompute_path(pos, pathfinder.position())
-            };
-            if !should_recompute {
                 continue;
             }
 

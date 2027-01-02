@@ -1,3 +1,5 @@
+use rustc_hash::FxHashMap;
+
 use super::{
     AddEntityError, Arc, BLOCK_DROPS, BlockPos, ChunkPos, ChunkStatus, ChunkStorage, ControlFlow,
     DVec3, Direction, Entity, EntityChunkCallback, EntityChunkSaveAction, EntityLifecycleChanges,
@@ -8,8 +10,9 @@ use super::{
     WorldAabb, WorldChangeRequest, block_entity_ticker, io, mem, vanilla_entities,
 };
 use crate::chunk_saver::region_file::run_blocking_io;
+use crate::entity::ai::path::Path;
 use crate::entity::prelude::*;
-use crate::entity::{EntityCollisionCandidates, selector::EntitySelector};
+use crate::entity::{EntityCollisionCandidates, WeakEntity, selector::EntitySelector};
 use crate::save::SaveDurability;
 
 /// Most entity columns serialized and queued for unload in one tick, keeping large
@@ -75,29 +78,83 @@ impl Drop for EntityLoadReaderGuard {
     }
 }
 
+/// Pathfinder mobs whose paths a block change may invalidate.
+///
+/// Vanilla checks every pathfinder mob in the level on each such change. Only mobs with an
+/// unfinished path can need a new one, so the rest are left out of the check.
+#[derive(Default)]
 pub(super) struct NavigatingMobTracker {
-    ids: SyncMutex<FxHashSet<i32>>,
+    mobs: SyncMutex<NavigatingMobs>,
+}
+
+#[derive(Default)]
+struct NavigatingMobs {
+    tracked: FxHashMap<i32, WeakEntity>,
+    /// Every tracked mob with an unfinished path, and some whose path has since ended.
+    pathing: FxHashMap<i32, WeakEntity>,
 }
 
 impl NavigatingMobTracker {
-    pub(super) fn new() -> Self {
-        Self {
-            ids: SyncMutex::new(FxHashSet::default()),
-        }
-    }
-
     pub(super) fn track(&self, entity: &SharedEntity) {
-        if entity.is_type::<PathfinderLayer>() {
-            self.ids.lock().insert(entity.id());
+        if !entity.is_type::<PathfinderLayer>() {
+            return;
         }
+
+        let mut mobs = self.mobs.lock();
+        mobs.tracked.insert(entity.id(), Arc::downgrade(entity));
+        // The mob may have kept a path from before it was tracked.
+        mobs.pathing.insert(entity.id(), Arc::downgrade(entity));
     }
 
     pub(super) fn untrack(&self, entity_id: i32) {
-        self.ids.lock().remove(&entity_id);
+        let mut mobs = self.mobs.lock();
+        mobs.tracked.remove(&entity_id);
+        mobs.pathing.remove(&entity_id);
     }
 
-    pub(super) fn ids(&self) -> Vec<i32> {
-        self.ids.lock().iter().copied().collect()
+    /// Records that a mob received a path.
+    ///
+    /// Call after storing the path and with the mob's navigation unlocked:
+    /// [`Self::mobs_to_reroute`] locks navigations while it holds this tracker's lock.
+    pub(super) fn path_started(&self, entity_id: i32) {
+        let mut mobs = self.mobs.lock();
+        if let Some(mob) = mobs.tracked.get(&entity_id).cloned() {
+            mobs.pathing.insert(entity_id, mob);
+        }
+    }
+
+    /// Returns the mobs whose unfinished path is affected by a block change at `pos`.
+    pub(super) fn mobs_to_reroute(&self, pos: BlockPos) -> Vec<SharedEntity> {
+        let mut affected = Vec::new();
+        self.mobs.lock().pathing.retain(|_, mob| {
+            let Some(entity) = mob.upgrade() else {
+                return false;
+            };
+            let Some(should_reroute) = Self::should_reroute(&entity, pos) else {
+                return false;
+            };
+            if should_reroute {
+                affected.push(entity);
+            }
+            true
+        });
+        affected
+    }
+
+    /// Returns `None` when `entity` has no unfinished path.
+    fn should_reroute(entity: &SharedEntity, pos: BlockPos) -> Option<bool> {
+        let pathfinder = entity.cast::<PathfinderLayer>()?;
+        let navigation = pathfinder.mob_base().navigation().lock();
+        if navigation.path().is_none_or(Path::is_done) {
+            return None;
+        }
+
+        Some(navigation.should_recompute_path(pos, pathfinder.position()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_pathing(&self, entity_id: i32) -> bool {
+        self.mobs.lock().pathing.contains_key(&entity_id)
     }
 }
 
@@ -128,6 +185,12 @@ impl World {
     #[must_use]
     pub const fn entity_tracker(&self) -> &EntityTracker {
         &self.entity_tracker
+    }
+
+    /// Records that a mob received a path that later block changes may invalidate.
+    /// Call after storing the path and with the mob's navigation unlocked.
+    pub(crate) fn on_mob_path_started(&self, entity_id: i32) {
+        self.navigating_mobs.path_started(entity_id);
     }
 
     pub(super) fn attach_managed_entity_callback(self: &Arc<Self>, entity: &SharedEntity) {
