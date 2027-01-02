@@ -1,10 +1,24 @@
+use rustc_hash::FxHashMap;
+
+use steel_utils::PackedBlockPos;
+
 use super::*;
 
+/// Evaluates nodes for one path search.
+///
+/// Searches reach most positions from several neighbors, so path types, floor levels and
+/// collision results are kept for the evaluator's lifetime.
 #[derive(Debug, Clone)]
 pub struct WalkNodeEvaluator {
     settings: MobPathSettings,
     nodes: NodeStore,
+    path_types_by_pos: FxHashMap<PackedBlockPos, PathType>,
+    floor_levels: FxHashMap<PackedBlockPos, f64>,
+    collisions: FxHashMap<CollisionKey, bool>,
 }
+
+/// The exact corner coordinates of a box, as `f64` bits.
+type CollisionKey = [u64; 6];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AcceptedNodeRequest {
@@ -69,6 +83,9 @@ impl WalkNodeEvaluator {
         Self {
             settings,
             nodes: NodeStore::new(),
+            path_types_by_pos: FxHashMap::default(),
+            floor_levels: FxHashMap::default(),
+            collisions: FxHashMap::default(),
         }
     }
 
@@ -79,6 +96,9 @@ impl WalkNodeEvaluator {
 
     pub fn clear_nodes(&mut self) {
         self.nodes.clear();
+        self.path_types_by_pos.clear();
+        self.floor_levels.clear();
+        self.collisions.clear();
     }
 
     #[must_use]
@@ -169,8 +189,8 @@ impl WalkNodeEvaluator {
         let pos_cost_malus = pos.cost_malus;
         let pos_block = BlockPos::new(pos_x, pos_y, pos_z);
 
-        let path_type_above = self.get_path_type_of_mob(context, pos_x, pos_y + 1, pos_z);
-        let current_path_type = self.get_path_type_of_mob(context, pos_x, pos_y, pos_z);
+        let path_type_above = self.cached_path_type(context, pos_x, pos_y + 1, pos_z);
+        let current_path_type = self.cached_path_type(context, pos_x, pos_y, pos_z);
         let jump_size = if self.settings.pathfinding_malus(path_type_above) >= 0.0
             && current_path_type != PathType::Sticky
         {
@@ -178,7 +198,7 @@ impl WalkNodeEvaluator {
         } else {
             0
         };
-        let pos_height = self.get_floor_level(context, pos_block);
+        let pos_height = self.cached_floor_level(context, pos_block);
 
         let mut neighbors = WalkNeighbors::new();
         let mut reusable_neighbors = [None; 4];
@@ -265,6 +285,50 @@ impl WalkNodeEvaluator {
             }
     }
 
+    fn cached_path_type(
+        &mut self,
+        context: &mut PathfindingContext<'_>,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> PathType {
+        let key = PackedBlockPos::from(BlockPos::new(x, y, z));
+        if let Some(path_type) = self.path_types_by_pos.get(&key) {
+            return *path_type;
+        }
+
+        let path_type = self.get_path_type_of_mob(context, x, y, z);
+        self.path_types_by_pos.insert(key, path_type);
+        path_type
+    }
+
+    fn cached_floor_level(&mut self, context: &PathfindingContext<'_>, pos: BlockPos) -> f64 {
+        let key = PackedBlockPos::from(pos);
+        if let Some(floor_level) = self.floor_levels.get(&key) {
+            return *floor_level;
+        }
+
+        let floor_level = self.get_floor_level(context, pos);
+        self.floor_levels.insert(key, floor_level);
+        floor_level
+    }
+
+    fn has_collision(&mut self, collision: &mut impl WalkNodeCollision, aabb: WorldAabb) -> bool {
+        let key = [
+            aabb.min_x(),
+            aabb.min_y(),
+            aabb.min_z(),
+            aabb.max_x(),
+            aabb.max_y(),
+            aabb.max_z(),
+        ]
+        .map(f64::to_bits);
+        *self
+            .collisions
+            .entry(key)
+            .or_insert_with(|| collision.has_collision(aabb))
+    }
+
     #[must_use]
     pub fn get_path_type_of_mob(
         &self,
@@ -332,12 +396,12 @@ impl WalkNodeEvaluator {
         let x = request.pos.x();
         let y = request.pos.y();
         let z = request.pos.z();
-        let max_y_target = self.get_floor_level(context, request.pos);
+        let max_y_target = self.cached_floor_level(context, request.pos);
         if max_y_target - request.node_height > self.mob_jump_height() {
             return None;
         }
 
-        let path_type = self.get_path_type_of_mob(context, x, y, z);
+        let path_type = self.cached_path_type(context, x, y, z);
         let path_cost = self.settings.pathfinding_malus(path_type);
         let mut best = if path_cost >= 0.0 {
             Some(self.get_node_and_update_cost_to_max(x, y, z, path_type, path_cost))
@@ -462,7 +526,7 @@ impl WalkNodeEvaluator {
     }
 
     fn first_startable_corner(
-        &self,
+        &mut self,
         context: &mut PathfindingContext<'_>,
         start_y: i32,
     ) -> Option<BlockPos> {
@@ -494,7 +558,7 @@ impl WalkNodeEvaluator {
     }
 
     fn get_start_node(&mut self, context: &mut PathfindingContext<'_>, pos: BlockPos) -> i32 {
-        let path_type = self.get_path_type_of_mob(context, pos.x(), pos.y(), pos.z());
+        let path_type = self.cached_path_type(context, pos.x(), pos.y(), pos.z());
         let cost_malus = self.settings.pathfinding_malus(path_type);
         let node = self.nodes.get_node(pos.x(), pos.y(), pos.z());
         node.path_type = path_type;
@@ -502,8 +566,8 @@ impl WalkNodeEvaluator {
         node.hash()
     }
 
-    fn can_start_at(&self, context: &mut PathfindingContext<'_>, pos: BlockPos) -> bool {
-        let path_type = self.get_path_type_of_mob(context, pos.x(), pos.y(), pos.z());
+    fn can_start_at(&mut self, context: &mut PathfindingContext<'_>, pos: BlockPos) -> bool {
+        let path_type = self.cached_path_type(context, pos.x(), pos.y(), pos.z());
         path_type != PathType::Open && self.settings.pathfinding_malus(path_type) >= 0.0
     }
 
@@ -582,16 +646,17 @@ impl WalkNodeEvaluator {
         if node.path_type != PathType::Open && node.path_type != PathType::Walkable {
             return Some(node_above);
         }
+        let pos_above = node.as_block_pos();
 
         let (step_x, _, step_z) = request.travel_direction.offset();
         let center_x = f64::from(x - step_x) + 0.5;
         let center_z = f64::from(z - step_z) + 0.5;
         let half_width = self.settings.bounding_box().width() / 2.0;
-        let min_y = self.get_floor_level(
+        let min_y = self.cached_floor_level(
             context,
             BlockPos::new(fast_floor(center_x), y + 1, fast_floor(center_z)),
         ) + 0.001;
-        let max_y = self.get_floor_level(context, BlockPos::new(node.x, node.y, node.z))
+        let max_y = self.cached_floor_level(context, pos_above)
             + self.settings.bounding_box().height()
             - 0.002;
         let collision_box = WorldAabb::new(
@@ -603,7 +668,7 @@ impl WalkNodeEvaluator {
             center_z + half_width,
         );
 
-        if collision.has_collision(collision_box) {
+        if self.has_collision(collision, collision_box) {
             None
         } else {
             Some(node_above)
@@ -621,7 +686,7 @@ impl WalkNodeEvaluator {
         y -= 1;
 
         while y > context.level().min_y() {
-            let path_type = self.get_path_type_of_mob(context, x, y, z);
+            let path_type = self.cached_path_type(context, x, y, z);
             if path_type != PathType::Water {
                 return best;
             }
@@ -646,7 +711,7 @@ impl WalkNodeEvaluator {
                 return self.get_blocked_node(x, current_y, z);
             }
 
-            let path_type = self.get_path_type_of_mob(context, x, current_y, z);
+            let path_type = self.cached_path_type(context, x, current_y, z);
             let path_cost = self.settings.pathfinding_malus(path_type);
             if path_type != PathType::Open {
                 if path_cost >= 0.0 {
@@ -662,7 +727,7 @@ impl WalkNodeEvaluator {
     }
 
     fn can_reach_without_collision(
-        &self,
+        &mut self,
         collision: &mut impl WalkNodeCollision,
         target: i32,
     ) -> bool {
@@ -683,7 +748,7 @@ impl WalkNodeEvaluator {
 
         for _ in 1..=steps {
             bounding_box = bounding_box.translate(step_delta);
-            if collision.has_collision(bounding_box) {
+            if self.has_collision(collision, bounding_box) {
                 return false;
             }
         }

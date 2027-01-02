@@ -1,3 +1,5 @@
+use steel_utils::BlockStateId;
+
 use super::*;
 
 pub(super) const fn does_block_have_partial_collision(path_type: PathType) -> bool {
@@ -70,7 +72,11 @@ impl WalkPathEvaluator {
 
     #[must_use]
     pub fn path_type_from_state(level: &(impl LevelReader + ?Sized), pos: BlockPos) -> PathType {
-        let block_state = level.get_block_state(pos);
+        Self::path_type_of_state(level.get_block_state(pos))
+    }
+
+    #[must_use]
+    pub(in crate::entity::ai) fn path_type_of_state(block_state: BlockStateId) -> PathType {
         let block = block_state.get_block();
         if let Some(path_type) = PathType::from_block_tags(block) {
             return path_type;
@@ -120,7 +126,7 @@ impl WalkPathEvaluator {
     }
 
     #[must_use]
-    pub fn is_burning_block(block_state: steel_utils::BlockStateId) -> bool {
+    pub fn is_burning_block(block_state: BlockStateId) -> bool {
         let block = block_state.get_block();
         block.has_tag(BlockTag::FIRE)
             || block == &vanilla_blocks::LAVA

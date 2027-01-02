@@ -373,6 +373,9 @@ impl Default for PathfindingMalus {
 pub struct PathTypeCache {
     positions: Box<[i64]>,
     path_types: Box<[Option<PathType>]>,
+    /// Path types already worked out for a block state, indexed by state ID. They depend on
+    /// nothing else, so positions missing from the cache rarely repeat the tag lookups.
+    by_state: Vec<Option<PathType>>,
 }
 
 impl PathTypeCache {
@@ -381,6 +384,7 @@ impl PathTypeCache {
         Self {
             positions: vec![0; PATH_TYPE_CACHE_SIZE].into_boxed_slice(),
             path_types: vec![None; PATH_TYPE_CACHE_SIZE].into_boxed_slice(),
+            by_state: Vec::new(),
         }
     }
 
@@ -398,9 +402,23 @@ impl PathTypeCache {
             return path_type;
         }
 
-        let path_type = WalkPathEvaluator::path_type_from_state(level, pos);
+        let path_type = self.path_type_of_state(level.get_block_state(pos));
         self.positions[index] = key;
         self.path_types[index] = Some(path_type);
+        path_type
+    }
+
+    fn path_type_of_state(&mut self, state: BlockStateId) -> PathType {
+        let index = usize::from(state.0);
+        if let Some(Some(path_type)) = self.by_state.get(index) {
+            return *path_type;
+        }
+
+        let path_type = WalkPathEvaluator::path_type_of_state(state);
+        if self.by_state.len() <= index {
+            self.by_state.resize(index + 1, None);
+        }
+        self.by_state[index] = Some(path_type);
         path_type
     }
 
