@@ -9,6 +9,7 @@ use steel_protocol::{
     packets::{
         common::CUpdateTags,
         config::{CRegistryData, RegistryEntry},
+        game::{CRecipeBookAdd, CUpdateRecipes, RecipeBookAddEntry},
     },
     utils::ConnectionProtocol,
 };
@@ -35,6 +36,8 @@ pub struct RegistryCache {
     pub registry_packets: Arc<[EncodedPacket]>,
     /// The cached tags packet.
     pub tags_packet: Arc<EncodedPacket>,
+    /// The cached recipe packets sent after the login packet, in send order.
+    pub(super) recipe_packets: Box<[EncodedPacket]>,
 }
 
 impl RegistryCache {
@@ -50,7 +53,39 @@ impl RegistryCache {
         Self {
             registry_packets,
             tags_packet: Arc::new(tags_packet),
+            recipe_packets: Self::build_recipe_packets(&REGISTRY, compression),
         }
+    }
+
+    fn build_recipe_packets(
+        registry: &'static Registry,
+        compression: Option<CompressionInfo>,
+    ) -> Box<[EncodedPacket]> {
+        let recipes = CUpdateRecipes {
+            property_sets: &registry.recipe_property_sets,
+            stonecutter_recipes: &registry.stonecutter_recipes,
+        };
+        let recipe_book = CRecipeBookAdd {
+            entries: registry
+                .recipe_displays
+                .entries()
+                .iter()
+                .map(|contents| RecipeBookAddEntry {
+                    contents,
+                    notification: false,
+                    highlight: false,
+                })
+                .collect(),
+            replace: true,
+        };
+
+        [
+            compress_packet(recipes, compression, ConnectionProtocol::Play),
+            compress_packet(recipe_book, compression, ConnectionProtocol::Play),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn build_registry_packets(registry: &Registry) -> Vec<CRegistryData> {
@@ -165,10 +200,11 @@ impl RegistryCache {
 fn compress_packet<P: ClientPacket>(
     packet: P,
     compression: Option<CompressionInfo>,
+    protocol: ConnectionProtocol,
 ) -> Option<EncodedPacket> {
-    let id = packet.get_id(ConnectionProtocol::Config);
+    let id = packet.get_id(protocol);
 
-    EncodedPacket::from_bare(packet, compression, ConnectionProtocol::Config)
+    EncodedPacket::from_bare(packet, compression, protocol)
         .map_err(|_| {
             log::error!("Failed to encode packet: {id:?}");
         })
@@ -186,12 +222,15 @@ pub fn build_compressed_packets(
     let mut compressed_packets = Vec::with_capacity(registry_packets.len());
 
     for packet in registry_packets {
-        compressed_packets
-            .push(compress_packet(packet, compression).expect("Failed to compress packet"));
+        compressed_packets.push(
+            compress_packet(packet, compression, ConnectionProtocol::Config)
+                .expect("Failed to compress packet"),
+        );
     }
 
     let compressed_tags_packet =
-        compress_packet(tags_packet, compression).expect("Failed to compress tags packet");
+        compress_packet(tags_packet, compression, ConnectionProtocol::Config)
+            .expect("Failed to compress tags packet");
 
     (compressed_packets.into(), compressed_tags_packet)
 }
