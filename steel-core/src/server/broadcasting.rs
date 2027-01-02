@@ -14,12 +14,10 @@ impl Server {
     /// Logs and broadcasts a system chat message to online players.
     pub fn broadcast_system_chat(&self, message: &TextComponent, excluded_player: Option<Uuid>) {
         log::info!("{}", message.to_plain(&DisplayResolutor));
-        self.online_players.iter_players(|uuid, player| {
-            if Some(*uuid) != excluded_player {
-                player.send_packet(CSystemChat::new(message, false, player));
-            }
-            true
-        });
+        self.broadcast_to_online_except(
+            CSystemChat::new(message, false, &DisplayResolutor),
+            excluded_player,
+        );
     }
 
     /// Logs and broadcasts a player or disguised chat message across all worlds.
@@ -107,7 +105,7 @@ impl Server {
     pub(super) fn broadcast_tab_list(&self, tick_stats: TabListTickStats) {
         let (header, footer) = Self::tab_list_components(tick_stats);
 
-        self.broadcast_to_online_with(|player| CTabList::new(&header, &footer, player));
+        self.broadcast_to_online(CTabList { header, footer });
     }
 
     /// Broadcasts a sprint completion report to all players.

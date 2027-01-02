@@ -687,20 +687,24 @@ impl Server {
 
     /// Broadcasts a packet to every online player, regardless of world membership.
     pub fn broadcast_to_online<P: ClientPacket>(&self, packet: P) {
+        self.broadcast_to_online_except(packet, None);
+    }
+
+    /// Broadcasts a packet to every online player other than `excluded_player`.
+    pub(super) fn broadcast_to_online_except<P: ClientPacket>(
+        &self,
+        packet: P,
+        excluded_player: Option<Uuid>,
+    ) {
         let Ok(encoded) =
             EncodedPacket::from_bare(packet, self.config.compression, ConnectionProtocol::Play)
         else {
             return;
         };
-        self.online_players.iter_players(|_, player| {
-            player.connection.send_encoded(encoded.clone());
-            true
-        });
-    }
-
-    pub(super) fn broadcast_to_online_with<P: ClientPacket, F: Fn(&Player) -> P>(&self, packet: F) {
-        self.online_players.iter_players(|_, player| {
-            player.send_packet(packet(player));
+        self.online_players.iter_players(|uuid, player| {
+            if Some(*uuid) != excluded_player {
+                player.connection.send_encoded(encoded.clone());
+            }
             true
         });
     }

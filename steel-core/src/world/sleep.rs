@@ -4,7 +4,7 @@ use steel_protocol::packets::game::CSystemChat;
 use steel_registry::vanilla_game_rules::{
     ADVANCE_TIME, ADVANCE_WEATHER, PLAYERS_SLEEPING_PERCENTAGE,
 };
-use steel_utils::Identifier;
+use steel_utils::{Identifier, text::DisplayResolutor};
 
 use super::{World, sleep_status::SleepStatus};
 use crate::entity::prelude::*;
@@ -69,7 +69,7 @@ impl World {
             .component()
         };
 
-        self.broadcast_to_all_with(|player| CSystemChat::new(&message, true, player));
+        self.broadcast_to_all(CSystemChat::new(&message, true, &DisplayResolutor));
     }
 
     pub(super) fn tick_sleeping_players(&self) {
