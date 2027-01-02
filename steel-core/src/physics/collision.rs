@@ -208,51 +208,18 @@ impl BlockCollisionSearchBounds {
         ControlFlow::Continue(())
     }
 
-    fn try_for_each_inside_candidate<R>(
-        self,
-        mut visit: impl FnMut(BlockPos, CollisionCursorType) -> ControlFlow<R>,
-    ) -> ControlFlow<R> {
-        let Some(min_x) = self.min_x.checked_add(1) else {
-            return ControlFlow::Continue(());
-        };
-        let Some(min_y) = self.min_y.checked_add(1) else {
-            return ControlFlow::Continue(());
-        };
-        let Some(min_z) = self.min_z.checked_add(1) else {
-            return ControlFlow::Continue(());
-        };
-        let Some(max_x) = self.max_x.checked_sub(1) else {
-            return ControlFlow::Continue(());
-        };
-        let Some(max_y) = self.max_y.checked_sub(1) else {
-            return ControlFlow::Continue(());
-        };
-        let Some(max_z) = self.max_z.checked_sub(1) else {
-            return ControlFlow::Continue(());
-        };
-        if min_x > max_x || min_y > max_y || min_z > max_z {
-            return ControlFlow::Continue(());
-        }
-
-        for z in min_z..=max_z {
-            for y in min_y..=max_y {
-                for x in min_x..=max_x {
-                    visit(BlockPos::new(x, y, z), CollisionCursorType::Inside)?;
-                }
-            }
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn try_for_each_region_candidate<R>(
+    /// Visits the cursor's rows along X as `(first block, last x)`, in Vanilla's Y, then Z order.
+    /// The outermost blocks are left out when no block needs the expanded cursor.
+    fn for_each_row(
         self,
         has_special_colliding_blocks: bool,
-        visit: impl FnMut(BlockPos, CollisionCursorType) -> ControlFlow<R>,
-    ) -> ControlFlow<R> {
-        if has_special_colliding_blocks {
-            self.try_for_each_candidate(visit)
-        } else {
-            self.try_for_each_inside_candidate(visit)
+        mut visit: impl FnMut(BlockPos, i32),
+    ) {
+        let inset = i32::from(!has_special_colliding_blocks);
+        for z in self.min_z + inset..=self.max_z - inset {
+            for y in self.min_y + inset..=self.max_y - inset {
+                visit(BlockPos::new(self.min_x + inset, y, z), self.max_x - inset);
+            }
         }
     }
 }
@@ -400,17 +367,19 @@ impl<'a> WorldCollisionProvider<'a> {
                     return None;
                 }
                 let mut candidates = SmallVec::new();
-                let has_special_colliding_blocks = region.maybe_has_special_colliding_blocks();
-                let _ = bounds.try_for_each_region_candidate(
-                    has_special_colliding_blocks,
-                    |block_pos, cursor_type| {
-                        let Some(block_state) = region.get_block_state(block_pos) else {
-                            return ControlFlow::<()>::Continue(());
-                        };
-                        if !block_state.is_air() {
-                            candidates.push((block_pos, block_state, cursor_type));
-                        }
-                        ControlFlow::<()>::Continue(())
+                bounds.for_each_row(
+                    region.maybe_has_special_colliding_blocks(),
+                    |row_start, max_x| {
+                        region.for_each_state_in_row(row_start, max_x, |block_pos, block_state| {
+                            if block_state.is_air() {
+                                return;
+                            }
+                            let cursor_type =
+                                bounds.cursor_type(block_pos.x(), block_pos.y(), block_pos.z());
+                            if cursor_type != CollisionCursorType::Corner {
+                                candidates.push((block_pos, block_state, cursor_type));
+                            }
+                        });
                     },
                 );
                 Some(candidates)
@@ -1495,11 +1464,13 @@ mod tests {
         ];
 
         let mut callbacks = Vec::new();
-        let _ = bounds.try_for_each_region_candidate(has_special_colliding_blocks, |pos, _| {
-            if fixture_positions.contains(&pos) {
-                callbacks.push(pos);
+        bounds.for_each_row(has_special_colliding_blocks, |row_start, max_x| {
+            for x in row_start.x()..=max_x {
+                let pos = BlockPos::new(x, row_start.y(), row_start.z());
+                if fixture_positions.contains(&pos) {
+                    callbacks.push(pos);
+                }
             }
-            ControlFlow::<()>::Continue(())
         });
 
         assert_eq!(callbacks, fixture_positions);

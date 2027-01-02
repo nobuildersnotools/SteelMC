@@ -240,6 +240,51 @@ impl BlockRegionRead<'_> {
         section.get_block_state(pos)
     }
 
+    /// Visits every block from `first` to `max_x` along X, in order, looking up each
+    /// section once. States match [`Self::get_block_state`].
+    pub(crate) fn for_each_state_in_row(
+        &self,
+        first: BlockPos,
+        max_x: i32,
+        mut visit: impl FnMut(BlockPos, BlockStateId),
+    ) {
+        let (y, z) = (first.y(), first.z());
+        debug_assert!(
+            first.x() > max_x
+                || self.bounds.contains(first) && self.bounds.contains(BlockPos::new(max_x, y, z))
+        );
+
+        let section_z = SectionPos::block_to_section_coord(z);
+        let in_height = (self.world_min_y..=self.world_max_y).contains(&y);
+        let mut x = first.x();
+        while x <= max_x {
+            let section_x = SectionPos::block_to_section_coord(x);
+            let section_max_x = max_x.min(x | SECTION_LOCAL_COORDINATE_MASK);
+            if !in_height || !ChunkPos::is_valid(section_x, section_z) {
+                for x in x..=section_max_x {
+                    visit(BlockPos::new(x, y, z), self.void_air);
+                }
+            } else if let Some(section) = self.section(SectionPos::new(
+                section_x,
+                SectionPos::block_to_section_coord(y),
+                section_z,
+            )) {
+                let states = section.section.states();
+                let local_y = section_local_coordinate(y);
+                let local_z = section_local_coordinate(z);
+                for x in x..=section_max_x {
+                    let state = states.get(section_local_coordinate(x), local_y, local_z);
+                    visit(BlockPos::new(x, y, z), state);
+                }
+            } else {
+                for x in x..=section_max_x {
+                    visit(BlockPos::new(x, y, z), self.air);
+                }
+            }
+            x = section_max_x + 1;
+        }
+    }
+
     /// Returns whether every in-height section in this bounded snapshot came from a Full chunk.
     #[must_use]
     pub(crate) fn has_complete_data(&self) -> bool {
@@ -489,6 +534,18 @@ mod tests {
                     Some(vanilla_blocks::VOID_AIR.default_state())
                 );
                 assert_eq!(region.get_block_state(first.west()), None);
+
+                for row_start in [below_world, first, second.west()] {
+                    let mut row = Vec::new();
+                    region.for_each_state_in_row(row_start, missing_chunk.x(), |pos, state| {
+                        row.push((pos, Some(state)));
+                    });
+                    let expected: Vec<_> = (row_start.x()..=missing_chunk.x())
+                        .map(|x| BlockPos::new(x, row_start.y(), row_start.z()))
+                        .map(|pos| (pos, region.get_block_state(pos)))
+                        .collect();
+                    assert_eq!(row, expected);
+                }
 
                 let Some(section) = region.section(SectionPos::from_block_pos(first)) else {
                     panic!("the first block's loaded section should be cached");
