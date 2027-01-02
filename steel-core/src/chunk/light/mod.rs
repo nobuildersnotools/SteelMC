@@ -1,5 +1,6 @@
 //! Light storage primitives used by chunk and world lighting.
 
+use steel_registry::REGISTRY;
 use steel_registry::blocks::{block_state_ext::BlockStateExt, shapes::VoxelShape};
 use steel_utils::{BlockStateId, Direction, SectionPos};
 
@@ -64,11 +65,59 @@ pub fn get_light_opacity(state: BlockStateId) -> u8 {
 /// Returns the occlusion shape vanilla lighting uses for a block state.
 #[must_use]
 pub fn light_occlusion_shape(state: BlockStateId) -> VoxelShape {
-    if !state.get_block().config.can_occlude || !state.use_shape_for_light_occlusion() {
+    if !state.use_shape_for_light_occlusion() || !state.get_block().config.can_occlude {
         return VoxelShape::EMPTY;
     }
 
     state.get_occlusion_shape()
+}
+
+/// Result of light crossing from one block into its neighbor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LightTransition {
+    /// Opacity of the entered block, at least [`MIN_LIGHT_OPACITY`].
+    opacity: u8,
+    /// Light the entered block emits.
+    emission: u8,
+    /// Queue flags for light that continues from the entered block.
+    flags: LightQueueFlags,
+}
+
+impl LightTransition {
+    /// Resolves light entering `to_state`, or `None` when the shared face blocks it.
+    ///
+    /// `from_state` is `None` when the source has no occlusion shape. This is the innermost
+    /// step of propagation, so it reads the light properties of `to_state` only once.
+    #[inline]
+    fn between(
+        from_state: Option<BlockStateId>,
+        to_state: BlockStateId,
+        direction: Direction,
+    ) -> Option<Self> {
+        let properties = REGISTRY.blocks.get_light_properties(to_state);
+        let to_shape = if properties.use_shape_for_light_occlusion {
+            light_occlusion_shape(to_state)
+        } else {
+            VoxelShape::EMPTY
+        };
+        let from_shape = from_state.map_or(VoxelShape::EMPTY, light_occlusion_shape);
+        let to_shape_is_empty = to_shape.is_empty();
+        if !(from_shape.is_empty() && to_shape_is_empty)
+            && merged_face_occludes(from_shape, to_shape, direction)
+        {
+            return None;
+        }
+
+        Some(Self {
+            opacity: properties.light_dampening.max(MIN_LIGHT_OPACITY),
+            emission: properties.light_emission & MAX_LIGHT_LEVEL,
+            flags: if to_shape_is_empty {
+                LightQueueFlags::EMPTY
+            } else {
+                LightQueueFlags::EMPTY.with(LightQueueFlags::HAS_SIDED_TRANSPARENT_BLOCKS)
+            },
+        })
+    }
 }
 
 /// Returns vanilla's `LightEngine.getLightDampeningInto` result.
@@ -157,7 +206,10 @@ pub use workset::{
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use steel_registry::{
+        REGISTRY,
         blocks::{block_state_ext::BlockStateExt, properties::BlockStateProperties},
         init_vanilla_registry, vanilla_blocks,
     };
@@ -166,10 +218,11 @@ mod tests {
     use steel_worldgen::density_functions::overworld::OverworldNoiseSettings;
 
     use super::{
-        ChunkLightData, ChunkSkyLightSources, DATA_LAYER_SIZE, DataLayer, LightLayer, LightSection,
-        LightSectionData, LightSectionRange, MAX_LIGHT_LEVEL, build_chunk_light_update_packet,
-        build_chunk_light_update_packet_for_sections, get_light_opacity,
-        has_different_light_properties,
+        ChunkLightData, ChunkSkyLightSources, DATA_LAYER_SIZE, DataLayer, LIGHT_BLOCKED,
+        LightAxisDirection, LightLayer, LightQueueFlags, LightSection, LightSectionData,
+        LightSectionRange, LightTransition, MAX_LIGHT_LEVEL, build_chunk_light_update_packet,
+        build_chunk_light_update_packet_for_sections, get_light_block_into, get_light_opacity,
+        has_different_light_properties, light_occlusion_shape,
     };
     use crate::{
         behavior::init_behaviors,
@@ -179,6 +232,50 @@ mod tests {
     fn init_light_tests() {
         init_vanilla_registry();
         init_behaviors();
+    }
+
+    #[test]
+    fn light_transition_matches_vanilla_dampening_for_every_block_state() {
+        init_light_tests();
+
+        let shaped_sources = [
+            vanilla_blocks::OAK_STAIRS.default_state(),
+            vanilla_blocks::STONE_SLAB.default_state(),
+            vanilla_blocks::FARMLAND.default_state(),
+            vanilla_blocks::SNOW.default_state(),
+        ];
+        let sources = iter::once(None).chain(shaped_sources.map(Some));
+
+        for source in sources {
+            let vanilla_source = source.unwrap_or_else(|| vanilla_blocks::AIR.default_state());
+            for raw_state in 0..REGISTRY.blocks.next_state_id {
+                let state = BlockStateId(raw_state);
+                for axis_direction in LightAxisDirection::ALL {
+                    let direction = axis_direction.direction();
+                    let opacity = get_light_block_into(
+                        vanilla_source,
+                        state,
+                        direction,
+                        get_light_opacity(state),
+                    );
+                    let expected = (opacity != LIGHT_BLOCKED).then(|| LightTransition {
+                        opacity,
+                        emission: state.get_light_emission() & MAX_LIGHT_LEVEL,
+                        flags: if light_occlusion_shape(state).is_empty() {
+                            LightQueueFlags::EMPTY
+                        } else {
+                            LightQueueFlags::HAS_SIDED_TRANSPARENT_BLOCKS
+                        },
+                    });
+
+                    assert_eq!(
+                        LightTransition::between(source, state, direction),
+                        expected,
+                        "{source:?} -> {state:?} {direction:?}"
+                    );
+                }
+            }
+        }
     }
 
     fn empty_sections(section_count: usize) -> Sections {

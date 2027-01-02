@@ -265,10 +265,10 @@ impl LightChunkReadCache<'_> {
 
     /// Builds a layer-specific light edit cache for the duration of `f`.
     ///
-    /// Committed chunk light storage is copied into the edit cache before
-    /// propagation mutates it. The edit writes back only through
-    /// [`LightLayerEdit::commit`], so chunk-owned light does not regain the old
-    /// persistent visible/updating split.
+    /// A committed section is copied into the edit cache by its first write and is
+    /// otherwise read in place, because most updates touch few of the sections in the
+    /// window. The edit writes back only through [`LightLayerEdit::commit`], so
+    /// chunk-owned light does not regain the old persistent visible/updating split.
     pub fn with_light_edit<R>(
         &self,
         layer: LightLayer,
@@ -283,8 +283,7 @@ impl LightChunkReadCache<'_> {
             chunks.insert_slot(chunk_slot, chunk_guard.light_mut());
         }
 
-        let mut edits = Vec::new();
-        let sections = LightLayerEdit::build_section_edits(self.layout, layer, &chunks, &mut edits);
+        let sections = LightLayerEdit::build_section_edits(self.layout, layer, &chunks);
         let edit = LightLayerEdit {
             layout: self.layout,
             layer,
@@ -292,7 +291,7 @@ impl LightChunkReadCache<'_> {
             sections,
             source_columns: self.source_columns,
             removed_missing_sections: LightSectionSlotArray::new(self.layout),
-            edits,
+            edits: Vec::new(),
         };
         f(edit)
     }
@@ -385,7 +384,12 @@ struct LightSectionEdit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LightSectionEditEntry {
+    /// Unmodified section that is still read from chunk storage.
     Stored {
+        target: StoredLightSectionEdit,
+    },
+    /// Private copy of a stored section that the first write created.
+    Edited {
         target: StoredLightSectionEdit,
         edit_index: usize,
     },
@@ -432,8 +436,21 @@ impl LightLayerEdit<'_> {
     /// Returns whether a cached block has a non-missing edited section.
     #[must_use]
     pub fn has_non_missing(&self, cached_block: CachedLightBlock) -> bool {
-        self.section_edit(cached_block.section_slot)
-            .is_some_and(|section| !matches!(section.section, LightSection::Missing))
+        self.edited_section(cached_block.section_slot)
+            .is_some_and(|section| !matches!(section, LightSection::Missing))
+    }
+
+    /// Returns an edited light value, or `None` when its section is missing or not cached.
+    #[must_use]
+    #[inline]
+    pub fn get_non_missing(&self, cached_block: CachedLightBlock) -> Option<u8> {
+        match self.edited_section(cached_block.section_slot)? {
+            LightSection::Missing => None,
+            LightSection::Visible(data) | LightSection::Internal(data) => {
+                let (x, y, z) = local_block_coords(cached_block.local_index);
+                Some(data.get(x, y, z))
+            }
+        }
     }
 
     /// Returns whether a cached section has a non-missing edited section.
@@ -442,8 +459,8 @@ impl LightLayerEdit<'_> {
         let Some(section_slot) = self.layout.section_slot(section_pos) else {
             return false;
         };
-        self.section_edit(section_slot)
-            .is_some_and(|section| !matches!(section.section, LightSection::Missing))
+        self.edited_section(section_slot)
+            .is_some_and(|section| !matches!(section, LightSection::Missing))
     }
 
     /// Returns whether a cached section has an edited missing section.
@@ -452,8 +469,8 @@ impl LightLayerEdit<'_> {
         let Some(section_slot) = self.layout.section_slot(section_pos) else {
             return false;
         };
-        self.section_edit(section_slot)
-            .is_some_and(|section| matches!(section.section, LightSection::Missing))
+        self.edited_section(section_slot)
+            .is_some_and(|section| matches!(section, LightSection::Missing))
     }
 
     /// Returns whether a cached section was admitted into the edit cache.
@@ -471,8 +488,8 @@ impl LightLayerEdit<'_> {
         let Some(section_slot) = self.layout.section_slot(section_pos) else {
             return false;
         };
-        self.section_edit(section_slot)
-            .is_some_and(|section| section_has_light_data(&section.section))
+        self.edited_section(section_slot)
+            .is_some_and(section_has_light_data)
     }
 
     /// Returns known real-section emptiness for a writable cached chunk column.
@@ -514,13 +531,18 @@ impl LightLayerEdit<'_> {
         let Some(section_slot) = self.layout.section_slot(section_pos) else {
             return false;
         };
+        if self
+            .edited_section(section_slot)
+            .is_none_or(|section| matches!(section, LightSection::Missing))
+        {
+            return false;
+        }
         let Some(section) = self.section_edit_mut(section_slot) else {
             return false;
         };
-        let was_present = !matches!(section.section, LightSection::Missing);
         section.section = LightSection::missing();
-        section.dirty |= was_present;
-        was_present
+        section.dirty = true;
+        true
     }
 
     /// Hides a cached section from external packet/save conversion.
@@ -531,13 +553,17 @@ impl LightLayerEdit<'_> {
         let Some(section_slot) = self.layout.section_slot(section_pos) else {
             return false;
         };
+        match self.edited_section(section_slot) {
+            None | Some(LightSection::Missing) => return false,
+            Some(LightSection::Internal(_)) => return true,
+            Some(LightSection::Visible(_)) => {}
+        }
         let Some(section) = self.section_edit_mut(section_slot) else {
             return false;
         };
-        let was_present = !matches!(section.section, LightSection::Missing);
         section.section = take_internal_section(&mut section.section);
-        section.dirty |= was_present;
-        was_present
+        section.dirty = true;
+        true
     }
 
     /// Removes missing sky sections from the temporary edit cache.
@@ -548,13 +574,15 @@ impl LightLayerEdit<'_> {
         debug_assert_eq!(self.layer, LightLayer::Sky);
 
         for section_slot in 0..self.sections.slot_count() {
-            let Some(LightSectionEditEntry::Stored { target, edit_index }) =
-                self.sections.get_slot(section_slot).copied()
+            let Some(
+                LightSectionEditEntry::Stored { target }
+                | LightSectionEditEntry::Edited { target, .. },
+            ) = self.sections.get_slot(section_slot).copied()
             else {
                 continue;
             };
             if !matches!(
-                self.edits.get(edit_index).map(|edit| &edit.section),
+                self.edited_section(section_slot),
                 Some(LightSection::Missing)
             ) {
                 continue;
@@ -627,13 +655,13 @@ impl LightLayerEdit<'_> {
             let Some(source_slot) = self.layout.section_slot(source_pos) else {
                 continue;
             };
-            let Some(source) = self.section_edit(source_slot) else {
+            let Some(source) = self.edited_section(source_slot) else {
                 continue;
             };
-            if matches!(source.section, LightSection::Missing) {
+            if matches!(source, LightSection::Missing) {
                 continue;
             }
-            source_row = Some(lower_row(&source.section));
+            source_row = Some(lower_row(source));
             break;
         }
 
@@ -651,10 +679,10 @@ impl LightLayerEdit<'_> {
     /// Returns an edited light value for a section slot and local light index.
     #[must_use]
     pub fn get_at_section_index(&self, section_slot: usize, local_index: usize) -> u8 {
-        let Some(section) = self.section_edit(section_slot) else {
+        let Some(section) = self.edited_section(section_slot) else {
             return 0;
         };
-        get_section_value(&section.section, local_index)
+        get_section_value(section, local_index)
     }
 
     /// Sets an edited light value for a cached light block.
@@ -673,12 +701,15 @@ impl LightLayerEdit<'_> {
         local_index: usize,
         level: u8,
     ) -> bool {
+        if self
+            .edited_section(section_slot)
+            .is_none_or(|section| matches!(section, LightSection::Missing))
+        {
+            return false;
+        }
         let Some(section) = self.section_edit_mut(section_slot) else {
             return false;
         };
-        if matches!(section.section, LightSection::Missing) {
-            return false;
-        }
 
         set_section_value(&mut section.section, local_index, level);
         section.dirty = true;
@@ -702,7 +733,8 @@ impl LightLayerEdit<'_> {
             };
 
             let changed = match entry {
-                LightSectionEditEntry::Stored { target, edit_index } => {
+                LightSectionEditEntry::Stored { .. } => false,
+                LightSectionEditEntry::Edited { target, edit_index } => {
                     self.commit_stored_section(target, edit_index)
                 }
                 LightSectionEditEntry::Transient { edit_index } => self
@@ -726,7 +758,6 @@ impl LightLayerEdit<'_> {
         layout: LightCacheLayout,
         layer: LightLayer,
         chunks: &LightChunkSlotArray<RwLockWriteGuard<'_, ChunkLightData>>,
-        edits: &mut Vec<LightSectionEdit>,
     ) -> LightSectionSlotArray<LightSectionEditEntry> {
         let mut sections = LightSectionSlotArray::new(layout);
 
@@ -749,15 +780,7 @@ impl LightLayerEdit<'_> {
                 else {
                     continue;
                 };
-                let Some(section) = layer_storage.sections().get(section_index) else {
-                    continue;
-                };
 
-                let edit_index = edits.len();
-                edits.push(LightSectionEdit {
-                    section: copy_light_section(section),
-                    dirty: false,
-                });
                 sections.insert(
                     cached_section,
                     LightSectionEditEntry::Stored {
@@ -765,7 +788,6 @@ impl LightLayerEdit<'_> {
                             chunk_slot,
                             section_index,
                         },
-                        edit_index,
                     },
                 );
             }
@@ -799,6 +821,12 @@ impl LightLayerEdit<'_> {
     }
 
     fn set_section_slot_non_missing(&mut self, section_slot: usize) -> bool {
+        if self
+            .edited_section(section_slot)
+            .is_none_or(|section| matches!(section, LightSection::Visible(_)))
+        {
+            return false;
+        }
         let Some(section) = self.section_edit_mut(section_slot) else {
             return false;
         };
@@ -809,20 +837,44 @@ impl LightLayerEdit<'_> {
         was_missing
     }
 
-    fn section_edit(&self, section_slot: usize) -> Option<&LightSectionEdit> {
-        let entry = self.sections.get_slot(section_slot)?;
-        match entry {
-            LightSectionEditEntry::Stored { edit_index, .. }
-            | LightSectionEditEntry::Transient { edit_index } => self.edits.get(*edit_index),
+    /// Returns the current contents of a cached section, including uncommitted edits.
+    fn edited_section(&self, section_slot: usize) -> Option<&LightSection> {
+        match *self.sections.get_slot(section_slot)? {
+            LightSectionEditEntry::Stored { target } => self.stored_section(target),
+            LightSectionEditEntry::Edited { edit_index, .. }
+            | LightSectionEditEntry::Transient { edit_index } => {
+                self.edits.get(edit_index).map(|edit| &edit.section)
+            }
         }
     }
 
+    fn stored_section(&self, target: StoredLightSectionEdit) -> Option<&LightSection> {
+        let light_data = self.chunks.get_slot(target.chunk_slot)?;
+        Self::layer_storage(light_data, self.layer)
+            .sections()
+            .get(target.section_index)
+    }
+
+    /// Returns a cached section for writing, copying it out of chunk storage on first use.
     fn section_edit_mut(&mut self, section_slot: usize) -> Option<&mut LightSectionEdit> {
-        let entry = self.sections.get_slot(section_slot)?;
-        match entry {
-            LightSectionEditEntry::Stored { edit_index, .. }
-            | LightSectionEditEntry::Transient { edit_index } => self.edits.get_mut(*edit_index),
-        }
+        let edit_index = match *self.sections.get_slot(section_slot)? {
+            LightSectionEditEntry::Stored { target } => {
+                let section = copy_light_section(self.stored_section(target)?);
+                let edit_index = self.edits.len();
+                self.edits.push(LightSectionEdit {
+                    section,
+                    dirty: false,
+                });
+                self.sections.insert_slot(
+                    section_slot,
+                    LightSectionEditEntry::Edited { target, edit_index },
+                );
+                edit_index
+            }
+            LightSectionEditEntry::Edited { edit_index, .. }
+            | LightSectionEditEntry::Transient { edit_index } => edit_index,
+        };
+        self.edits.get_mut(edit_index)
     }
 
     const fn layer_storage(

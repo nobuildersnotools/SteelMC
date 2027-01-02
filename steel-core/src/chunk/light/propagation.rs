@@ -1,12 +1,12 @@
-use steel_registry::{blocks::block_state_ext::BlockStateExt, vanilla_blocks};
-use steel_utils::{BlockPos, BlockStateId, ChunkPos, Direction, SectionPos};
+use steel_registry::blocks::block_state_ext::BlockStateExt;
+use steel_utils::{BlockPos, BlockStateId, ChunkPos, SectionPos};
 
 use super::{
     CachedLightBlock, LIGHT_BLOCKED, LightAxisDirection, LightCacheLayout, LightDirectionSet,
     LightLayer, LightLayerEdit, LightQueueFlags, LightSectionEmptinessChange,
-    LightSectionReadCache, LightWorkset, MAX_LIGHT_LEVEL, PackedLightPropagationQueues,
-    PackedLightQueueEntry, PooledPackedLightQueues, get_light_block_into, get_light_opacity,
-    light_occlusion_shape,
+    LightSectionReadCache, LightTransition, LightWorkset, MAX_LIGHT_LEVEL,
+    PackedLightPropagationQueues, PackedLightQueueEntry, PooledPackedLightQueues,
+    get_light_block_into, get_light_opacity, light_occlusion_shape,
 };
 
 /// Error returned when a block-light propagation context is built from mismatched caches.
@@ -604,32 +604,32 @@ impl<'a, 'sections, 'light> BlockLightPropagationContext<'a, 'sections, 'light> 
             };
 
             for axis_direction in entry.directions().directions() {
-                let neighbor_pos = Self::offset(source_block.block_pos, axis_direction);
-                let Some(neighbor_block) = self.layout.cached_block(neighbor_pos) else {
+                let Some(neighbor_block) =
+                    self.layout.cached_neighbor(source_block, axis_direction)
+                else {
                     continue;
                 };
-                if !self.light.has_non_missing(neighbor_block) {
+                let Some(current_level) = self.light.get_non_missing(neighbor_block) else {
                     continue;
-                }
-                let current_level = self.light.get(neighbor_block);
+                };
                 if current_level == 0 {
                     continue;
                 }
 
                 let neighbor_state = self.sections.get_block_state(neighbor_block);
-                let Some((target_level, flags)) = Self::target_level(
-                    entry.level(),
+                let Some(transition) = LightTransition::between(
                     source_state,
                     neighbor_state,
                     axis_direction.direction(),
-                    true,
                 ) else {
                     continue;
                 };
+                let target_level = entry.level().saturating_sub(transition.opacity);
+                let flags = transition.flags;
 
                 if current_level > target_level {
                     self.enqueue_increase(
-                        neighbor_pos,
+                        neighbor_block.block_pos,
                         current_level,
                         LightDirectionSet::all(),
                         flags.with(LightQueueFlags::RECHECK_LEVEL),
@@ -637,10 +637,17 @@ impl<'a, 'sections, 'light> BlockLightPropagationContext<'a, 'sections, 'light> 
                     continue;
                 }
 
-                let emitted_light = self.get_emission(neighbor_block, neighbor_state);
+                let emitted_light = if self
+                    .light
+                    .light_sources_enabled(neighbor_block.section_slot)
+                {
+                    transition.emission
+                } else {
+                    0
+                };
                 if emitted_light != 0 {
                     self.enqueue_increase(
-                        neighbor_pos,
+                        neighbor_block.block_pos,
                         emitted_light,
                         LightDirectionSet::all(),
                         flags.with(LightQueueFlags::WRITE_LEVEL),
@@ -650,7 +657,7 @@ impl<'a, 'sections, 'light> BlockLightPropagationContext<'a, 'sections, 'light> 
                 self.light.set(neighbor_block, 0);
                 if target_level > 0 {
                     self.enqueue_decrease(
-                        neighbor_pos,
+                        neighbor_block.block_pos,
                         target_level,
                         LightDirectionSet::all_except_opposite(axis_direction),
                         flags,
@@ -683,28 +690,27 @@ impl<'a, 'sections, 'light> BlockLightPropagationContext<'a, 'sections, 'light> 
             };
 
             for axis_direction in entry.directions().directions() {
-                let neighbor_pos = Self::offset(source_block.block_pos, axis_direction);
-                let Some(neighbor_block) = self.layout.cached_block(neighbor_pos) else {
+                let Some(neighbor_block) =
+                    self.layout.cached_neighbor(source_block, axis_direction)
+                else {
                     continue;
                 };
-                if !self.light.has_non_missing(neighbor_block) {
+                let Some(current_level) = self.light.get_non_missing(neighbor_block) else {
                     continue;
-                }
-                let current_level = self.light.get(neighbor_block);
+                };
                 if current_level >= entry.level().saturating_sub(1) {
                     continue;
                 }
 
                 let neighbor_state = self.sections.get_block_state(neighbor_block);
-                let Some((target_level, flags)) = Self::target_level(
-                    entry.level(),
+                let Some(transition) = LightTransition::between(
                     source_state,
                     neighbor_state,
                     axis_direction.direction(),
-                    false,
                 ) else {
                     continue;
                 };
+                let target_level = entry.level().saturating_sub(transition.opacity);
                 if target_level <= current_level {
                     continue;
                 }
@@ -712,10 +718,10 @@ impl<'a, 'sections, 'light> BlockLightPropagationContext<'a, 'sections, 'light> 
                 self.light.set(neighbor_block, target_level);
                 if target_level > 1 {
                     self.enqueue_increase(
-                        neighbor_pos,
+                        neighbor_block.block_pos,
                         target_level,
                         LightDirectionSet::all_except_opposite(axis_direction),
-                        flags,
+                        transition.flags,
                     );
                 }
             }
@@ -1007,38 +1013,6 @@ impl<'a, 'sections, 'light> BlockLightPropagationContext<'a, 'sections, 'light> 
             ));
     }
 
-    fn target_level(
-        propagated_level: u8,
-        source_state: Option<BlockStateId>,
-        target_state: BlockStateId,
-        direction: Direction,
-        saturating: bool,
-    ) -> Option<(u8, LightQueueFlags)> {
-        let source_state = match source_state {
-            Some(source_state) => source_state,
-            None => Self::air(),
-        };
-        let opacity = get_light_block_into(
-            source_state,
-            target_state,
-            direction,
-            get_light_opacity(target_state),
-        );
-        if opacity == LIGHT_BLOCKED {
-            return None;
-        }
-
-        let target_level = if saturating {
-            propagated_level.saturating_sub(opacity)
-        } else if opacity >= propagated_level {
-            return None;
-        } else {
-            propagated_level - opacity
-        };
-
-        Some((target_level, Self::shape_flags(target_state)))
-    }
-
     fn shape_flags(block_state: BlockStateId) -> LightQueueFlags {
         if light_occlusion_shape(block_state).is_empty() {
             LightQueueFlags::EMPTY
@@ -1050,10 +1024,6 @@ impl<'a, 'sections, 'light> BlockLightPropagationContext<'a, 'sections, 'light> 
     const fn offset(block_pos: BlockPos, direction: LightAxisDirection) -> BlockPos {
         let (dx, dy, dz) = direction.offset();
         block_pos.offset(dx, dy, dz)
-    }
-
-    fn air() -> BlockStateId {
-        vanilla_blocks::AIR.default_state()
     }
 }
 

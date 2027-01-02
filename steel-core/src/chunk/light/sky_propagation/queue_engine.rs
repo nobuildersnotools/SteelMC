@@ -1,8 +1,7 @@
 use super::{
-    BlockPos, BlockStateId, CachedLightBlock, ChunkPos, Direction, LIGHT_BLOCKED,
-    LightAxisDirection, LightDirectionSet, LightQueueFlags, MAX_LIGHT_LEVEL, PackedLightQueueEntry,
-    SectionPos, SkyLightPropagationContext, get_light_block_into, get_light_opacity,
-    light_occlusion_shape, vanilla_blocks,
+    BlockPos, BlockStateId, CachedLightBlock, ChunkPos, LightAxisDirection, LightDirectionSet,
+    LightQueueFlags, LightTransition, MAX_LIGHT_LEVEL, PackedLightQueueEntry, SectionPos,
+    SkyLightPropagationContext, light_occlusion_shape, vanilla_blocks,
 };
 
 impl SkyLightPropagationContext<'_, '_, '_> {
@@ -269,27 +268,27 @@ impl SkyLightPropagationContext<'_, '_, '_> {
             };
 
             for axis_direction in entry.directions().directions() {
-                let neighbor_pos = Self::offset(source_block.block_pos, axis_direction);
-                let Some(neighbor_block) = self.layout.cached_block(neighbor_pos) else {
+                let Some(neighbor_block) =
+                    self.layout.cached_neighbor(source_block, axis_direction)
+                else {
                     continue;
                 };
-                if !self.light.has_non_missing(neighbor_block) {
+                let Some(current_level) = self.light.get_non_missing(neighbor_block) else {
                     continue;
-                }
-                let current_level = self.light.get(neighbor_block);
+                };
                 if current_level >= entry.level().saturating_sub(1) {
                     continue;
                 }
 
                 let neighbor_state = self.sections.get_block_state(neighbor_block);
-                let Some((target_level, flags)) = Self::target_level(
-                    entry.level(),
+                let Some(transition) = LightTransition::between(
                     source_state,
                     neighbor_state,
                     axis_direction.direction(),
                 ) else {
                     continue;
                 };
+                let target_level = entry.level().saturating_sub(transition.opacity);
                 if target_level <= current_level {
                     continue;
                 }
@@ -297,10 +296,10 @@ impl SkyLightPropagationContext<'_, '_, '_> {
                 self.light.set(neighbor_block, target_level);
                 if target_level > 1 {
                     self.enqueue_increase(
-                        neighbor_pos,
+                        neighbor_block.block_pos,
                         target_level,
                         LightDirectionSet::all_except_opposite(axis_direction),
-                        flags,
+                        transition.flags,
                     );
                 }
             }
@@ -319,31 +318,32 @@ impl SkyLightPropagationContext<'_, '_, '_> {
             };
 
             for axis_direction in entry.directions().directions() {
-                let neighbor_pos = Self::offset(source_block.block_pos, axis_direction);
-                let Some(neighbor_block) = self.layout.cached_block(neighbor_pos) else {
+                let Some(neighbor_block) =
+                    self.layout.cached_neighbor(source_block, axis_direction)
+                else {
                     continue;
                 };
-                if !self.light.has_non_missing(neighbor_block) {
+                let Some(current_level) = self.light.get_non_missing(neighbor_block) else {
                     continue;
-                }
-                let current_level = self.light.get(neighbor_block);
+                };
                 if current_level == 0 {
                     continue;
                 }
 
                 let neighbor_state = self.sections.get_block_state(neighbor_block);
-                let Some((target_level, flags)) = Self::target_level_saturating(
-                    entry.level(),
+                let Some(transition) = LightTransition::between(
                     source_state,
                     neighbor_state,
                     axis_direction.direction(),
                 ) else {
                     continue;
                 };
+                let target_level = entry.level().saturating_sub(transition.opacity);
+                let flags = transition.flags;
 
                 if current_level > target_level {
                     self.enqueue_increase(
-                        neighbor_pos,
+                        neighbor_block.block_pos,
                         current_level,
                         LightDirectionSet::all(),
                         flags.with(LightQueueFlags::RECHECK_LEVEL),
@@ -354,7 +354,7 @@ impl SkyLightPropagationContext<'_, '_, '_> {
                 self.light.set(neighbor_block, 0);
                 if target_level > 0 {
                     self.enqueue_decrease(
-                        neighbor_pos,
+                        neighbor_block.block_pos,
                         target_level,
                         LightDirectionSet::all_except_opposite(axis_direction),
                         flags,
@@ -364,55 +364,6 @@ impl SkyLightPropagationContext<'_, '_, '_> {
         }
 
         self.perform_light_increase();
-    }
-
-    fn target_level(
-        propagated_level: u8,
-        source_state: Option<BlockStateId>,
-        target_state: BlockStateId,
-        direction: Direction,
-    ) -> Option<(u8, LightQueueFlags)> {
-        let source_state = match source_state {
-            Some(source_state) => source_state,
-            None => Self::air(),
-        };
-        let opacity = get_light_block_into(
-            source_state,
-            target_state,
-            direction,
-            get_light_opacity(target_state),
-        );
-        if opacity == LIGHT_BLOCKED || opacity >= propagated_level {
-            return None;
-        }
-
-        Some((propagated_level - opacity, Self::shape_flags(target_state)))
-    }
-
-    fn target_level_saturating(
-        propagated_level: u8,
-        source_state: Option<BlockStateId>,
-        target_state: BlockStateId,
-        direction: Direction,
-    ) -> Option<(u8, LightQueueFlags)> {
-        let source_state = match source_state {
-            Some(source_state) => source_state,
-            None => Self::air(),
-        };
-        let opacity = get_light_block_into(
-            source_state,
-            target_state,
-            direction,
-            get_light_opacity(target_state),
-        );
-        if opacity == LIGHT_BLOCKED {
-            return None;
-        }
-
-        Some((
-            propagated_level.saturating_sub(opacity),
-            Self::shape_flags(target_state),
-        ))
     }
 
     fn cached_block_from_entry(&self, entry: PackedLightQueueEntry) -> Option<CachedLightBlock> {

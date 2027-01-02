@@ -1,8 +1,8 @@
 use std::iter::FusedIterator;
 
-use steel_utils::{BlockPos, ChunkPos, Direction, SectionPos};
+use steel_utils::{BlockPos, ChunkPos, SectionPos};
 
-use super::LightSectionRange;
+use super::{LightAxisDirection, LightSectionRange};
 
 /// Horizontal cache radius used by `ScalableLux` light propagation.
 pub const LIGHT_CACHE_RADIUS: i32 = 2;
@@ -740,17 +740,36 @@ impl LightCacheLayout {
 
     /// Returns cache slot data for a cached block's neighboring block.
     #[must_use]
+    #[inline]
     pub fn cached_neighbor(
         self,
         cached_block: CachedLightBlock,
-        direction: Direction,
+        direction: LightAxisDirection,
     ) -> Option<CachedLightBlock> {
+        const MAX_X: usize = LIGHT_LOCAL_BLOCK_MASK;
+        const MAX_Z: usize = LIGHT_LOCAL_BLOCK_MASK << LIGHT_LOCAL_BLOCK_Z_SHIFT;
+        const MAX_Y: usize = LIGHT_LOCAL_BLOCK_MASK << LIGHT_LOCAL_BLOCK_Y_SHIFT;
+        const STEP_Z: usize = 1 << LIGHT_LOCAL_BLOCK_Z_SHIFT;
+        const STEP_Y: usize = 1 << LIGHT_LOCAL_BLOCK_Y_SHIFT;
+
+        let index = cached_block.local_index;
         let (dx, dy, dz) = direction.offset();
-        self.cached_block_by_coords(
-            cached_block.block_pos.x().checked_add(dx)?,
-            cached_block.block_pos.y().checked_add(dy)?,
-            cached_block.block_pos.z().checked_add(dz)?,
-        )
+        let block_pos = cached_block.block_pos.offset(dx, dy, dz);
+        let local_index = match direction {
+            LightAxisDirection::PositiveX if index & MAX_X != MAX_X => index + 1,
+            LightAxisDirection::NegativeX if index & MAX_X != 0 => index - 1,
+            LightAxisDirection::PositiveZ if index & MAX_Z != MAX_Z => index + STEP_Z,
+            LightAxisDirection::NegativeZ if index & MAX_Z != 0 => index - STEP_Z,
+            LightAxisDirection::PositiveY if index & MAX_Y != MAX_Y => index + STEP_Y,
+            LightAxisDirection::NegativeY if index & MAX_Y != 0 => index - STEP_Y,
+            _ => return self.cached_block(block_pos),
+        };
+
+        Some(CachedLightBlock {
+            block_pos,
+            section_slot: cached_block.section_slot,
+            local_index,
+        })
     }
 
     /// Decodes a packed queue position and returns its cache slot data.
@@ -1162,7 +1181,7 @@ mod tests {
         };
 
         assert_eq!(
-            layout.cached_neighbor(block, Direction::East),
+            layout.cached_neighbor(block, LightAxisDirection::PositiveX),
             Some(CachedLightBlock {
                 block_pos: BlockPos::new(16, 15, 15),
                 section_slot: 63,
@@ -1170,13 +1189,38 @@ mod tests {
             })
         );
         assert_eq!(
-            layout.cached_neighbor(block, Direction::Up),
+            layout.cached_neighbor(block, LightAxisDirection::PositiveY),
             Some(CachedLightBlock {
                 block_pos: BlockPos::new(15, 16, 15),
                 section_slot: 87,
                 local_index: 15 | (15 << 4),
             })
         );
+    }
+
+    #[test]
+    fn cached_neighbor_matches_position_lookup_for_every_local_block() {
+        const SECTION_EDGE: i32 = 16;
+        let layout = LightCacheLayout::new(ChunkPos::new(0, 0), range(0, 16));
+
+        for y in 0..SECTION_EDGE {
+            for z in 0..SECTION_EDGE {
+                for x in 0..SECTION_EDGE {
+                    let block_pos = BlockPos::new(x, y, z);
+                    let Some(block) = layout.cached_block(block_pos) else {
+                        panic!("center section should be cached");
+                    };
+                    for direction in LightAxisDirection::ALL {
+                        let (dx, dy, dz) = direction.offset();
+                        assert_eq!(
+                            layout.cached_neighbor(block, direction),
+                            layout.cached_block(block_pos.offset(dx, dy, dz)),
+                            "{block_pos:?} {direction:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

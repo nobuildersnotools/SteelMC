@@ -6,7 +6,7 @@ use steel_utils::{BlockPos, BlockStateId, ChunkPos, Direction, SectionPos};
 use super::{
     CHUNK_EDGE, CachedLightBlock, LIGHT_BLOCKED, LightAxisDirection, LightCacheLayout,
     LightDirectionSet, LightLayer, LightLayerEdit, LightQueueFlags, LightSectionEmptinessChange,
-    LightSectionReadCache, LightWorkset, MAX_LIGHT_LEVEL, NEGATIVE_INFINITY,
+    LightSectionReadCache, LightTransition, LightWorkset, MAX_LIGHT_LEVEL, NEGATIVE_INFINITY,
     PackedLightPropagationQueues, PackedLightQueueEntry, PooledPackedLightQueues,
     get_light_block_into, get_light_opacity, light_occlusion_shape,
 };
