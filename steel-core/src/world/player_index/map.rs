@@ -2,13 +2,20 @@
 
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, Guard};
+use rustc_hash::FxHashMap;
 use scc::HashMap;
 use uuid::Uuid;
 
 use steel_utils::locks::SyncMutex;
 
-use crate::{entity::Entity, player::Player};
+use crate::{
+    entity::Entity,
+    player::{Player, PlayerConnection},
+};
+
+/// Connections of the mapped players by entity ID.
+pub(crate) type PlayerConnections = FxHashMap<i32, Arc<PlayerConnection>>;
 
 struct PlayerSlot {
     player: ArcSwap<RegisteredPlayer>,
@@ -64,6 +71,8 @@ pub struct PlayerMap {
     /// Mutations publish a new snapshot, so iteration takes no lock and its
     /// callback may change the map.
     order: ArcSwap<Vec<Arc<PlayerSlot>>>,
+    /// Packet recipients, republished by every mutation that changes them.
+    connections: ArcSwap<PlayerConnections>,
     /// Serializes changes to the indexes and their shared slots.
     mutations: SyncMutex<()>,
 }
@@ -82,6 +91,7 @@ impl PlayerMap {
             by_uuid: HashMap::new(),
             by_entity_id: HashMap::new(),
             order: ArcSwap::from_pointee(Vec::new()),
+            connections: ArcSwap::from_pointee(PlayerConnections::default()),
             mutations: SyncMutex::new(()),
         }
     }
@@ -99,6 +109,7 @@ impl PlayerMap {
         let uuid = player.gameprofile.id();
         let entity_id = player.id();
         let _mutation = self.mutations.lock();
+        let connection = Arc::clone(&player.connection);
         let slot = Arc::new(PlayerSlot::new(player));
 
         if self.by_uuid.insert_sync(uuid, Arc::clone(&slot)).is_err() {
@@ -119,6 +130,7 @@ impl PlayerMap {
             next.push(Arc::clone(&slot));
             next
         });
+        self.publish_connection(entity_id, connection);
         true
     }
 
@@ -160,6 +172,7 @@ impl PlayerMap {
             .by_entity_id
             .remove_if_sync(&player.id(), |current| Arc::ptr_eq(current, &slot));
         self.remove_from_order(&slot);
+        self.remove_connection(player.id());
         Some(player)
     }
 
@@ -182,6 +195,7 @@ impl PlayerMap {
             .by_entity_id
             .remove_if_sync(&current.id(), |indexed| Arc::ptr_eq(indexed, &removed_slot));
         self.remove_from_order(&removed_slot);
+        self.remove_connection(current.id());
         Some(current)
     }
 
@@ -197,6 +211,20 @@ impl PlayerMap {
             );
             next
         });
+    }
+
+    /// Publishes `connection` as the recipient for `entity_id`. Callers hold `mutations`.
+    fn publish_connection(&self, entity_id: i32, connection: Arc<PlayerConnection>) {
+        let mut next = PlayerConnections::clone(&self.connections.load());
+        next.insert(entity_id, connection);
+        self.connections.store(Arc::new(next));
+    }
+
+    /// Publishes the recipients without `entity_id`. Callers hold `mutations`.
+    fn remove_connection(&self, entity_id: i32) {
+        let mut next = PlayerConnections::clone(&self.connections.load());
+        next.remove(&entity_id);
+        self.connections.store(Arc::new(next));
     }
 
     /// Replaces this exact player while retaining its UUID, entity ID, and
@@ -231,7 +259,15 @@ impl PlayerMap {
             return false;
         }
 
-        slot.replace(expected, replacement)
+        let connection = Arc::clone(&replacement.connection);
+        if !slot.replace(expected, replacement) {
+            return false;
+        }
+        // Respawns keep the connection, so the published recipient usually stays valid.
+        if !Arc::ptr_eq(&connection, &expected.connection) {
+            self.publish_connection(entity_id, connection);
+        }
+        true
     }
 
     /// Gets a player by UUID.
@@ -245,6 +281,14 @@ impl PlayerMap {
     pub fn get_by_entity_id(&self, entity_id: i32) -> Option<Arc<Player>> {
         self.by_entity_id
             .read_sync(&entity_id, |_, slot| slot.load())
+    }
+
+    /// Returns the current players' connections by entity ID.
+    ///
+    /// Sending one packet to many players through a single snapshot avoids an
+    /// index lookup and a player handle clone per recipient.
+    pub(crate) fn connections(&self) -> Guard<Arc<PlayerConnections>> {
+        self.connections.load()
     }
 
     /// Iterates over all players.

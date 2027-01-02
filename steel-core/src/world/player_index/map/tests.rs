@@ -4,6 +4,7 @@ use std::thread;
 use uuid::Uuid;
 
 use super::PlayerMap;
+use crate::entity::Entity as _;
 use crate::player::Player;
 use crate::test_support::{TestPlayerBuilder, test_world};
 
@@ -75,6 +76,36 @@ fn iteration_retains_its_order_when_the_callback_changes_the_map() {
         true
     });
     assert_eq!(visited, [first_uuid, added_uuid]);
+}
+
+#[test]
+fn published_connections_follow_index_changes() {
+    let uuid = Uuid::from_u128(1);
+    let original = player(uuid, "Original", 10);
+    let replacement = player(uuid, "Replacement", 10);
+    let other = player(Uuid::from_u128(2), "Other", 20);
+    let map = PlayerMap::new();
+    assert!(map.insert(Arc::clone(&original)));
+    assert!(map.insert(Arc::clone(&other)));
+    let is_recipient = |player: &Arc<Player>| {
+        map.connections()
+            .get(&player.id())
+            .is_some_and(|connection| Arc::ptr_eq(connection, &player.connection))
+    };
+
+    assert!(is_recipient(&original));
+    assert!(is_recipient(&other));
+
+    assert!(map.replace_player(&original, Arc::clone(&replacement)));
+    assert!(is_recipient(&replacement));
+    assert!(!map.replace_player(&original, Arc::clone(&original)));
+    assert!(is_recipient(&replacement));
+
+    assert!(map.remove_player_sync(&original).is_none());
+    assert!(is_recipient(&replacement));
+    assert!(map.remove_player_sync(&replacement).is_some());
+    assert!(map.remove_sync(&other.gameprofile.id()).is_some());
+    assert!(map.connections().is_empty());
 }
 
 #[test]

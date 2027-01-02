@@ -8,7 +8,7 @@ use super::{
     CPlayerChat, CSystemChat, ChunkPos, ClientPacket, ConnectionProtocol, EncodedPacket, Entity,
     EntityMovementSyncPacket, NetworkConnection, Player, PlayerChunkView, World,
 };
-use crate::player::chat::OutgoingChatMessage;
+use crate::player::{PlayerConnection, chat::OutgoingChatMessage};
 
 impl World {
     /// Broadcasts a chat message (signed or not) to all players
@@ -121,12 +121,13 @@ impl World {
         exclude: Option<i32>,
     ) {
         let tracking_players = self.get_packet_tracking_players(chunk);
+        let connections = self.players.connections();
         for entity_id in tracking_players {
             if Some(entity_id) == exclude {
                 continue;
             }
-            if let Some(player) = self.players.get_by_entity_id(entity_id) {
-                player.connection.send_encoded(packet.clone());
+            if let Some(connection) = connections.get(&entity_id) {
+                connection.send_encoded(packet.clone());
             }
         }
     }
@@ -250,12 +251,14 @@ impl World {
             return;
         };
 
-        for player_id in self.entity_tracker.tracking_player_ids(entity_id) {
+        let tracking_players = self.entity_tracker.tracking_player_ids(entity_id);
+        let connections = self.players.connections();
+        for player_id in tracking_players {
             if excluded_player_ids.contains(&player_id) {
                 continue;
             }
-            if let Some(player) = self.players.get_by_entity_id(player_id) {
-                player.connection.send_encoded(encoded.clone());
+            if let Some(connection) = connections.get(&player_id) {
+                connection.send_encoded(encoded.clone());
             }
         }
     }
@@ -270,12 +273,14 @@ impl World {
         let Some(encoded) = self.encode_movement_sync_packet(packet) else {
             return;
         };
-        for player_id in self.entity_tracker.tracking_player_ids(entity_id) {
+        let tracking_players = self.entity_tracker.tracking_player_ids(entity_id);
+        let connections = self.players.connections();
+        for player_id in tracking_players {
             if Some(player_id) == exclude {
                 continue;
             }
-            if let Some(player) = self.players.get_by_entity_id(player_id) {
-                encoded.send_to(&player);
+            if let Some(connection) = connections.get(&player_id) {
+                encoded.send_to(connection);
             }
         }
     }
@@ -287,12 +292,14 @@ impl World {
         packet: EncodedPacket,
         exclude: Option<i32>,
     ) {
-        for player_id in self.entity_tracker.tracking_player_ids(entity_id) {
+        let tracking_players = self.entity_tracker.tracking_player_ids(entity_id);
+        let connections = self.players.connections();
+        for player_id in tracking_players {
             if Some(player_id) == exclude {
                 continue;
             }
-            if let Some(player) = self.players.get_by_entity_id(player_id) {
-                player.connection.send_encoded(packet.clone());
+            if let Some(connection) = connections.get(&player_id) {
+                connection.send_encoded(packet.clone());
             }
         }
     }
@@ -330,10 +337,10 @@ pub(super) enum EncodedMovementSync {
 }
 
 impl EncodedMovementSync {
-    pub(super) fn send_to(&self, player: &Player) {
+    pub(super) fn send_to(&self, connection: &PlayerConnection) {
         match self {
-            Self::Single(packet) => player.connection.send_encoded(packet.clone()),
-            Self::Bundle(packets) => player.connection.send_encoded_bundle(packets.clone()),
+            Self::Single(packet) => connection.send_encoded(packet.clone()),
+            Self::Bundle(packets) => connection.send_encoded_bundle(packets.clone()),
         }
     }
 }
