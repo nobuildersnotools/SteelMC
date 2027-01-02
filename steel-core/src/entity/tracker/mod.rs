@@ -272,8 +272,19 @@ impl EntityTracker {
         sent_chunks: &FxHashSet<ChunkPos>,
         mut visit: impl FnMut(i32, &TrackedEntity),
     ) {
-        let mut candidates = FxHashSet::default();
+        // Previously visible entities may now need a removal packet.
+        let seen = self
+            .player_seen_entities
+            .read()
+            .get(&player_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut candidates: Vec<i32> = seen.iter().copied().collect();
         {
+            // An entity is indexed in one chunk, so only the seen ones could repeat.
+            let mut add_unseen = |ids: &FxHashSet<i32>| {
+                candidates.extend(ids.iter().filter(|id| !seen.contains(id)));
+            };
             let by_chunk = self.entities_by_chunk.read();
             let indexed_len = by_chunk.len();
             let sent_len = sent_chunks.len();
@@ -301,13 +312,13 @@ impl EntityTracker {
                     if view.contains(chunk)
                         && let Some(ids) = by_chunk.get(&chunk)
                     {
-                        candidates.extend(ids.iter().copied());
+                        add_unseen(ids);
                     }
                 }
             } else if indexed_len <= view_len {
                 for (&chunk, ids) in by_chunk.iter() {
                     if view.contains(chunk) && sent_chunks.contains(&chunk) {
-                        candidates.extend(ids.iter().copied());
+                        add_unseen(ids);
                     }
                 }
             } else {
@@ -315,16 +326,12 @@ impl EntityTracker {
                     if sent_chunks.contains(&chunk)
                         && let Some(ids) = by_chunk.get(&chunk)
                     {
-                        candidates.extend(ids.iter().copied());
+                        add_unseen(ids);
                     }
                 });
             }
         }
 
-        // Previously visible entities may now need a removal packet.
-        if let Some(seen) = self.player_seen_entities.read().get(&player_id) {
-            candidates.extend(seen.iter().copied());
-        }
         for id in candidates {
             self.entities
                 .read_sync(&id, |_, tracked| visit(id, tracked));
@@ -357,10 +364,10 @@ impl EntityTracker {
                 && view.contains(tracked.registered_chunk)
                 && sent_chunks.contains(&tracked.registered_chunk)
                 && entity.broadcast_to_player(player)
-                && is_within_tracking_distance(
-                    entity.position(),
+                && is_entity_within_tracking_distance(
+                    entity.as_ref(),
+                    tracked.tracking_range,
                     player_pos,
-                    effective_tracking_range(entity.as_ref(), tracked.tracking_range),
                     player_view_distance,
                 );
 
@@ -993,6 +1000,21 @@ fn is_within_tracking_distance(
 ) -> bool {
     let visible_radius = tracking_range.visible_radius(player_view_distance);
     player_pos.xz().distance_squared(entity_pos.xz()) <= visible_radius * visible_radius
+}
+
+/// Like [`is_within_tracking_distance`] with the [`effective_tracking_range`] of `entity`.
+///
+/// Passengers only ever extend the range, so they are left out when `base_range` is enough.
+fn is_entity_within_tracking_distance(
+    entity: &dyn Entity,
+    base_range: EntityTrackingRange,
+    player_pos: DVec3,
+    player_view_distance: u8,
+) -> bool {
+    let entity_pos = entity.position();
+    let is_within =
+        |range| is_within_tracking_distance(entity_pos, player_pos, range, player_view_distance);
+    is_within(base_range) || is_within(effective_tracking_range(entity, base_range))
 }
 
 fn effective_tracking_range(

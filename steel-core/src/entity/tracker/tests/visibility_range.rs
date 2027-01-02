@@ -82,4 +82,13 @@ fn vehicle_effective_tracking_range_uses_widest_passenger_range() {
         effective.block_radius.to_bits(),
         (f64::from(passenger.entity_type().client_tracking_range) * BLOCKS_PER_CHUNK).to_bits()
     );
+
+    let is_visible_from = |x: f64| {
+        let player_pos = vehicle.position() + DVec3::new(x, 0.0, 0.0);
+        is_entity_within_tracking_distance(vehicle.as_ref(), base_range, player_pos, u8::MAX)
+    };
+    assert!(is_visible_from(base_range.block_radius));
+    assert!(is_visible_from(base_range.block_radius + 1.0));
+    assert!(is_visible_from(effective.block_radius));
+    assert!(!is_visible_from(effective.block_radius + 1.0));
 }
