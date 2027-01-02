@@ -410,7 +410,7 @@ pub fn controlling_passenger<E: Parts>(entity: &E) -> Option<SharedEntity> {
 
 pub fn check_despawn<E: Parts>(entity: &E) {
     let mob = &entity.mob();
-    mob.check_mob_despawn_with(mob.nearest_player_distance_sqr());
+    mob.check_mob_despawn_with(mob.nearest_player_distance_sqr_for_despawn());
 }
 
 pub fn is_effective_ai<E: Parts>(mob: &E) -> bool {
@@ -1335,9 +1335,15 @@ impl<'a> Mob<'a> {
         }
     }
 
-    pub fn nearest_player_distance_sqr(&self) -> Option<f64> {
+    /// Every distance below the no-despawn distance has the same outcome in
+    /// [`Self::check_mob_despawn_with`], so the search may end at the first such player.
+    fn nearest_player_distance_sqr_for_despawn(&self) -> Option<f64> {
         let world = self.level()?;
-        world.nearest_player_distance_sqr(self.position())
+        let no_despawn_distance = self.entity_type().mob_category.no_despawn_distance();
+        world.nearest_player_distance_sqr(
+            self.position(),
+            f64::from(no_despawn_distance * no_despawn_distance),
+        )
     }
 
     pub fn pathfinding_malus(&self, path_type: PathType) -> f32 {

@@ -993,6 +993,10 @@ impl<'a> Living<'a> {
         covered_slots as f32 / EquipmentSlot::ARMOR_SLOTS.len() as f32
     }
 
+    /// The most [`Self::visibility_percent`] returns. Vanilla allows up to 10, which needs the
+    /// `mob_visibility` item component; raise this when that component is read.
+    pub const MAX_VISIBILITY_PERCENT: f64 = 1.0;
+
     /// Returns how visible this entity is, from 0.0 to 1.0: reduced while
     /// sneaking, invisible, or disguised with a matching mob head.
     #[must_use]
@@ -1010,6 +1014,7 @@ impl<'a> Living<'a> {
             visibility_percent *= 0.5;
         }
 
+        debug_assert!(visibility_percent <= Self::MAX_VISIBILITY_PERCENT);
         visibility_percent
     }
 

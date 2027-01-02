@@ -77,7 +77,9 @@ impl TargetingConditions {
         targeter: Option<&Living<'_>>,
         target: &Living<'_>,
     ) -> bool {
-        if targeter.is_some_and(|targeter| targeter.uuid() == target.uuid()) {
+        if targeter.is_some_and(|targeter| {
+            targeter.uuid() == target.uuid() || self.is_beyond_full_range(targeter, target)
+        }) {
             return false;
         }
         if !target.can_be_seen_by_anyone() {
@@ -123,6 +125,18 @@ impl TargetingConditions {
         }
 
         true
+    }
+
+    /// Whether `target` is out of range even at the highest visibility. Rejects distant
+    /// targets before the costlier checks.
+    fn is_beyond_full_range(&self, targeter: &Living<'_>, target: &Living<'_>) -> bool {
+        if self.range <= 0.0 {
+            return false;
+        }
+
+        let full_range = (self.range * Living::MAX_VISIBILITY_PERCENT)
+            .max(MIN_VISIBILITY_DISTANCE_FOR_INVISIBLE_TARGET);
+        targeter.position().distance_squared(target.position()) > full_range * full_range
     }
 }
 

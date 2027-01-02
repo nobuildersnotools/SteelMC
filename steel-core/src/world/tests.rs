@@ -374,6 +374,40 @@ fn assert_vec3_close(left: DVec3, right: DVec3) {
 }
 
 #[test]
+fn nearest_player_searches_skip_rejected_players() {
+    init_vanilla_registry();
+    init_behaviors();
+    let fixture = fresh_test_world("nearest_player_searches");
+    let world = &fixture.world;
+    let add_player = |id: i32, x: f64, game_mode: GameType| {
+        let player = TestPlayerBuilder::new(Arc::clone(world), format!("P{id}"), id).build();
+        player.restore_game_modes(game_mode, None);
+        assert!(player.try_set_position(DVec3::new(x, 64.0, 0.0)).is_ok());
+        assert!(world.add_player(player, ResetReason::InitialJoin));
+    };
+    add_player(1, 30.0, GameType::Survival);
+    add_player(2, 20.0, GameType::Survival);
+    add_player(3, 5.0, GameType::Spectator);
+    add_player(4, 40.0, GameType::Survival);
+    let origin = DVec3::new(0.0, 64.0, 0.0);
+
+    let nearest_id = |max_distance: f64, rejected: i32| {
+        world
+            .nearest_player(origin, max_distance, |player| {
+                !player.is_spectator() && player.id() != rejected
+            })
+            .map(|player| player.id())
+    };
+    assert_eq!(nearest_id(-1.0, 0), Some(2));
+    assert_eq!(nearest_id(-1.0, 2), Some(1));
+    assert_eq!(nearest_id(25.0, 2), None);
+
+    let search = |close_enough_sqr| world.nearest_player_distance_sqr(origin, close_enough_sqr);
+    assert_eq!(search(0.0), Some(400.0));
+    assert!(search(32.0 * 32.0).is_some_and(|distance_sqr| distance_sqr < 32.0 * 32.0));
+}
+
+#[test]
 fn nearest_player_range_uses_vanilla_strict_boundary() {
     assert!(nearest_player_distance_in_range(63.999, 8.0, 64.0));
     assert!(!nearest_player_distance_in_range(64.0, 8.0, 64.0));

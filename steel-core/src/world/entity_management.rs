@@ -1221,6 +1221,9 @@ impl World {
     }
 
     /// Gets the nearest player to `position` within `max_distance`.
+    ///
+    /// `predicate` runs only for players nearer than the best match so far, so it must
+    /// not have side effects.
     #[must_use]
     pub fn nearest_player(
         &self,
@@ -1231,34 +1234,38 @@ impl World {
         let max_distance_sqr = max_distance * max_distance;
         let mut nearest: Option<(Arc<Player>, f64)> = None;
         self.players.iter_players(|_, player| {
-            if predicate(player) {
-                let distance_sqr = player.position().distance_squared(position);
-                if nearest_player_distance_in_range(distance_sqr, max_distance, max_distance_sqr)
-                    && nearest
-                        .as_ref()
-                        .is_none_or(|(_, current)| distance_sqr < *current)
-                {
-                    nearest = Some((Arc::clone(player), distance_sqr));
-                }
+            let distance_sqr = player.position().distance_squared(position);
+            if nearest_player_distance_in_range(distance_sqr, max_distance, max_distance_sqr)
+                && nearest
+                    .as_ref()
+                    .is_none_or(|(_, current)| distance_sqr < *current)
+                && predicate(player)
+            {
+                nearest = Some((Arc::clone(player), distance_sqr));
             }
             true
         });
         nearest.map(|(player, _)| player)
     }
 
-    /// Gets the squared distance to the nearest player, if any player is present.
+    /// Gets the squared distance to the nearest player who is not a spectator.
+    ///
+    /// The search ends at the first such player nearer than `close_enough_sqr`, which may
+    /// not be the nearest one.
     #[must_use]
-    pub fn nearest_player_distance_sqr(&self, position: DVec3) -> Option<f64> {
+    pub fn nearest_player_distance_sqr(
+        &self,
+        position: DVec3,
+        close_enough_sqr: f64,
+    ) -> Option<f64> {
         let mut nearest = None;
         self.players.iter_players(|_, player| {
-            if player.is_spectator() {
+            let distance_sqr = player.position().distance_squared(position);
+            if nearest.is_some_and(|current| distance_sqr >= current) || player.is_spectator() {
                 return true;
             }
-            let distance_sqr = player.position().distance_squared(position);
-            if nearest.is_none_or(|current| distance_sqr < current) {
-                nearest = Some(distance_sqr);
-            }
-            true
+            nearest = Some(distance_sqr);
+            distance_sqr >= close_enough_sqr
         });
         nearest
     }
